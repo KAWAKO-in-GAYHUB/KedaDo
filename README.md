@@ -102,4 +102,4 @@ KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
 
 ## 许可证
 
-本项目采用 **[MIT + No Capture License (MITNC-1.1)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Source-Available License，非 OSI 标准开源协议）。详见根目录 [LICENSE](./LICENSE)。
+本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。详见根目录 [LICENSE](./LICENSE)。

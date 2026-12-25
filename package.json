@@ -2,7 +2,7 @@
   "name": "kedado",
   "version": "0.1.0",
   "private": true,
-  "license": "LicenseRef-MITNC-1.1",
+  "license": "LicenseRef-MITNC-1.0",
   "description": "刻答清单 (KedaDo) - 跨平台每日待办、纪念日生日与 AI Agent (MCP) 联动系统",
   "workspaces": [
     "packages/*",
