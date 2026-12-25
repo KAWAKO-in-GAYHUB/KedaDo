@@ -1,0 +1,26 @@
+{
+  "name": "kedado",
+  "version": "0.1.0",
+  "private": true,
+  "license": "LicenseRef-MITNC-1.1",
+  "description": "刻答清单 (KedaDo) - 跨平台每日待办、纪念日生日与 AI Agent (MCP) 联动系统",
+  "workspaces": [
+    "packages/*",
+    "apps/server"
+  ],
+  "scripts": {
+    "dev:server": "npm --workspace=@kedado/server run dev",
+    "build": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/server run build && npm --workspace=@kedado/mcp-stdio-bridge run build",
+    "test": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/mcp-stdio-bridge run build && vitest run",
+    "typecheck": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/server run typecheck && npm --workspace=@kedado/mcp-stdio-bridge run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

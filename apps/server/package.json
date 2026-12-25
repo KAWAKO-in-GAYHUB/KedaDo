@@ -1,0 +1,23 @@
+{
+  "name": "@kedado/server",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/entry-node.js",
+  "scripts": {
+    "dev": "tsx watch src/entry-node.ts",
+    "start": "node dist/entry-node.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.8",
+    "@kedado/holiday-data": "*",
+    "@kedado/shared": "*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "hono": "^4.7.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0"
+  }
+}

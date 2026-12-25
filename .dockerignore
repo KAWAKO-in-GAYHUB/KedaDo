@@ -1,0 +1,11 @@
+.git
+node_modules
+data
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+apps/mobile
+dist
+.wrangler

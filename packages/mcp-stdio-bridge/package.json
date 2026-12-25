@@ -1,0 +1,13 @@
+{
+  "name": "@kedado/mcp-stdio-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "kedado-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

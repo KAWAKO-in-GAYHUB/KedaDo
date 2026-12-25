@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+.wrangler/
+
+# Local environment & secrets
+.env
+.env.local
+wrangler.toml
+
+# Local SQLite databases (anchored to repo root so apps/mobile/lib/data/ is tracked!)
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Android signing secrets
+apps/mobile/android/key.properties
+*.jks
+*.keystore
+
+# Flutter / Android
+apps/mobile/.dart_tool/
+apps/mobile/build/
+apps/mobile/.flutter-plugins*
+apps/mobile/android/local.properties
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

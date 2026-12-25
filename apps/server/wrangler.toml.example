@@ -1,0 +1,18 @@
+# Cloudflare Workers + D1 部署配置模板
+# 使用前请复制为 wrangler.toml，并通过 `wrangler d1 create kedado-db` 填入真实 database_id
+# 密钥请通过 `wrangler secret put KEDADO_API_KEY` 注入，勿直接明文写入本文件
+
+name = "kedado-server"
+main = "src/entry-worker.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+KEDADO_DEFAULT_TZ_OFFSET_MINUTES = "480"
+KEDADO_DAY_ROLLOVER_HOUR = "0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kedado-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"

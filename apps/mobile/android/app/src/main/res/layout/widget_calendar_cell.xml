@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cell_root"
+    android:layout_width="0dp"
+    android:layout_height="match_parent"
+    android:layout_weight="1"
+    android:orientation="vertical"
+    android:gravity="top|center_horizontal"
+    android:paddingLeft="1.5dp"
+    android:paddingRight="1.5dp"
+    android:paddingTop="1dp"
+    android:paddingBottom="1dp">
+
+    <!-- 日期 + 右上角法定节假日 休/班 角标 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="21dp">
+
+        <TextView
+            android:id="@+id/cell_day"
+            android:layout_width="21dp"
+            android:layout_height="21dp"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:text="1"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="#181C24" />
+
+        <TextView
+            android:id="@+id/cell_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:text="休"
+            android:textSize="8.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- 副标题：节日 > 节气 > 农历 -->
+    <TextView
+        android:id="@+id/cell_sub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text="初一"
+        android:textSize="9sp"
+        android:textColor="#7D879A" />
+
+    <!-- 非每日提醒标签（非每日待办、生日、纪念日） -->
+    <TextView
+        android:id="@+id/cell_reminder_1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1.5dp"
+        android:paddingLeft="2.5dp"
+        android:paddingRight="2.5dp"
+        android:paddingTop="0.5dp"
+        android:paddingBottom="0.5dp"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:textSize="8.5sp"
+        android:textStyle="bold"
+        android:background="@drawable/widget_pill_bg"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/cell_reminder_more"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textSize="7.5sp"
+        android:textColor="#566074"
+        android:visibility="gone" />
+</LinearLayout>

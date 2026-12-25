@@ -1,0 +1,28 @@
+services:
+  kedado-server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    container_name: kedado-server
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      PORT: 8787
+      HOST: 0.0.0.0
+      KEDADO_API_KEY: ${KEDADO_API_KEY:?Please set KEDADO_API_KEY in .env}
+      KEDADO_DB_PATH: /app/data/kedado.db
+      KEDADO_DEFAULT_TZ_OFFSET_MINUTES: ${KEDADO_DEFAULT_TZ_OFFSET_MINUTES:-480}
+      KEDADO_DAY_ROLLOVER_HOUR: ${KEDADO_DAY_ROLLOVER_HOUR:-0}
+    volumes:
+      # 默认使用 Docker 命名卷（自动适配镜像内非 root node 用户权限）
+      # 如需改为宿主机目录挂载，请先执行 `mkdir -p ./data && chown -R 1000:1000 ./data` 再改为 `- ./data:/app/data`
+      - kedado_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  kedado_data:

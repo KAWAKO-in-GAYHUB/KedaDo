@@ -1,0 +1,105 @@
+# 刻答清单（KedaDo）
+
+跨平台每日 Todo 清单、非每日待办、公/农历纪念日与生日提醒，以及 AI Agent（MCP / OpenAPI）原生联动系统。
+
+## 核心特性
+
+- **每日 Todo 清单（滴答清单风格逾期流转）**：每天自动刷新；前一日未完成在次日以单条逾期呈现，勾选后自动补记日志并立刻刷新为今日待办；今日勾完后自动等待明日刷新。
+- **非每日待办提醒**：支持截止日期/时刻、全天任务、优先级、标签以及多级提前提醒（到点、提前 xx 分钟、提前 xx 小时、提前 xx 天）。
+- **纪念日 & 生日**：支持公历与农历（含闰月策略与大小月自动适配）；生日支持倒数日；纪念日支持**同时开启**倒数日（如「还有 10 天是恋爱 2 周年」）与累计日（如「已经在一起 100 天」+ 周期/自定义里程碑），两者提醒独立配置。
+- **AI Agent 原生接入**：开箱提供标准 **MCP Streamable HTTP** (`/mcp`)、本地 **stdio MCP 桥接器** (`@kedado/mcp-stdio-bridge`) 与 **OpenAPI 3.1** (`/api/v1/openapi.json`)，兼容 Antigravity、Codex、Hermes、DeepSeek Harness 等主流 Agent。
+- **月视图日历引擎**：生成 42 格月历快照，包含中国大陆法定节假日「休/班」调休角标、国内外常用节日、农历、二十四节气，以及当日非每日清单以外的所有提醒。
+- **双模式轻量化部署**：默认自托管 **Docker + SQLite (WAL)**，同仓库保留 **Cloudflare Workers + D1** 部署配置。
+
+## 快速开始
+
+### 方式一：Docker + SQLite 自托管（推荐默认）
+
+```bash
+cp .env.example .env
+# 编辑 .env 设置强随机 KEDADO_API_KEY
+docker compose up -d --build
+```
+
+> **数据卷与升级说明**：`docker-compose.yml` 默认使用 Docker 命名卷 `kedado_data:/app/data`（自动匹配容器内非 root `node` 用户权限）。若你此前使用旧版宿主机绑定挂载 `./data`，升级前请先 `docker compose down` 备份 `./data/kedado.db`，然后选择继续在 `docker-compose.yml` 中使用 `- ./data:/app/data`（Linux 上先执行 `chown -R 1000:1000 ./data`），或将备份复制到 `kedado_data` 卷后再启动。
+
+验证服务：
+
+```bash
+curl http://127.0.0.1:8787/health
+```
+
+### 方式二：Cloudflare Workers + D1
+
+```bash
+npm install
+npm run build
+cd apps/server
+cp wrangler.toml.example wrangler.toml
+npx wrangler d1 create kedado-db
+# 将生成的 database_id 填入 wrangler.toml
+npx wrangler d1 migrations apply kedado-db --remote
+npx wrangler secret put KEDADO_API_KEY
+npx wrangler deploy
+```
+
+> **D1 迁移说明**：正式迁移按顺序包含 `0001_init.sql`（基础表）、`0002_sync_seq.sql`（新增同步游标与日志规范化）、`0003_sanitize_legacy_dates.sql`（历史非法日期清洗并推进游标）。若你此前曾部署过内测中间版本（其 `0001_init.sql` 已提前包含 `sync_seq` 列），升级时请勿重复执行 `0002_sync_seq.sql`，直接单独执行 `0003_sanitize_legacy_dates.sql`（或在 D1 `d1_migrations` 中跳过 `0002_sync_seq.sql` 后继续 apply）。
+
+### 本地开发与测试（Node.js >= 22.13 / 推荐 Node 24）
+
+```bash
+npm install
+npm run build
+npm test
+KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
+```
+
+## AI Agent 接入配置示例
+
+### 1. 支持远程 Streamable HTTP MCP 的客户端（Antigravity / Codex / Claude 等）
+
+```json
+{
+  "mcpServers": {
+    "kedado": {
+      "url": "https://your-kedado-host/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_KEDADO_API_KEY"
+      }
+    }
+  }
+}
+```
+
+### 2. 仅支持本地 stdio MCP 的客户端（使用内置桥接器）
+
+```json
+{
+  "mcpServers": {
+    "kedado": {
+      "command": "node",
+      "args": ["/path/to/KedaDo/packages/mcp-stdio-bridge/dist/index.js"],
+      "env": {
+        "KEDADO_SERVER_URL": "http://127.0.0.1:8787",
+        "KEDADO_API_KEY": "YOUR_KEDADO_API_KEY"
+      }
+    }
+  }
+}
+```
+
+### 3. OpenAPI / REST 接入（DeepSeek Harness / 自定义脚本）
+
+- OpenAPI 3.1 规范地址：`GET /api/v1/openapi.json`
+- 鉴权请求头：`Authorization: Bearer YOUR_KEDADO_API_KEY`
+
+## 路线图
+
+- [x] **Phase 1**：开源 Monorepo、SQLite/D1 双适配器、每日逾期状态机、农历/倒数+累计日引擎、中国法定节假日调休数据、REST 同步接口、标准 MCP Server 与 stdio 桥接
+- [x] **Phase 2**：Flutter Android 客户端（极简高效浅色风 + 可扩展 Theme Tokens + 本地 SQLite 离线优先与云端双向同步）
+- [x] **Phase 3**：Android 精确闹钟多级提醒调度 + 4×4 月视图桌面日历小组件（休/班调休、国内外节日、农历、节气、非每日提醒）
+- [ ] **Phase 4**：深色模式、多风格皮肤（Material You / 柔和手账风等）、Windows/macOS 桌面端与 iOS 适配
+
+## 许可证
+
+本项目采用 **[MIT + No Capture License (MITNC-1.1)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，Source-Available License，非 OSI 标准开源协议）。详见根目录 [LICENSE](./LICENSE)。
