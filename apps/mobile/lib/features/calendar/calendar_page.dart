@@ -77,7 +77,7 @@ class CalendarPage extends StatelessWidget {
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: i >= 5
-                                  ? tokens.overdueRed.withValues(alpha: 0.75)
+                                  ? tokens.overdueRed
                                   : tokens.textMuted,
                             ),
                           ),
@@ -261,7 +261,7 @@ class _MonthCellWidget extends StatelessWidget {
     Color subLabelColor() {
       if (cell.subLabelType == 'festival') return tokens.overdueRed;
       if (cell.subLabelType == 'solar_term') return tokens.accent;
-      return tokens.textMuted;
+      return isSelected ? tokens.textSecondary : tokens.textMuted;
     }
 
     return InkWell(
@@ -318,7 +318,7 @@ class _MonthCellWidget extends StatelessWidget {
                         fontWeight:
                             cell.isToday ? FontWeight.w700 : FontWeight.w600,
                         color: cell.isToday
-                            ? Colors.white
+                            ? tokens.onAccent
                             : cell.isWeekend
                                 ? tokens.textSecondary
                                 : tokens.textPrimary,

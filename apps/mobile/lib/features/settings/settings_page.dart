@@ -260,42 +260,223 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 12),
 
-          // 3. 主题与皮肤（V1 极简高效浅色 + 后续 TODO）
+          // 3. 主题（深浅色独立切换 + 3 套风格）
           _SettingsCard(
-            title: '视觉风格与主题',
+            title: '主题',
             children: [
-              for (final preset in AppThemePreset.values)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  leading: Icon(
-                    preset.implemented
-                        ? Icons.check_circle
-                        : Icons.schedule_outlined,
-                    size: 18,
-                    color: preset.implemented ? tokens.accent : tokens.textMuted,
-                  ),
-                  title: Text(
-                    preset.displayName,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: preset.implemented
-                          ? tokens.textPrimary
-                          : tokens.textMuted,
-                    ),
-                  ),
-                  trailing: Text(
-                    preset.implemented ? '已启用' : '计划中',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color:
-                          preset.implemented ? tokens.accent : tokens.textMuted,
-                    ),
-                  ),
+              Text(
+                '外观模式',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textSecondary,
                 ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<AppBrightnessMode>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    ),
+                  ),
+                  segments: const [
+                    ButtonSegment(
+                      value: AppBrightnessMode.light,
+                      icon: Icon(Icons.light_mode_outlined, size: 15),
+                      label: Text(
+                        '浅色',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: AppBrightnessMode.dark,
+                      icon: Icon(Icons.dark_mode_outlined, size: 15),
+                      label: Text(
+                        '深色',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: AppBrightnessMode.system,
+                      icon: Icon(Icons.brightness_auto_outlined, size: 15),
+                      label: Text(
+                        '跟随系统',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                  selected: {widget.store.brightnessMode},
+                  onSelectionChanged: (selection) {
+                    widget.store.setBrightnessMode(selection.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '视觉风格',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final style in AppThemeStyle.values) ...[
+                _ThemeStyleOptionTile(
+                  style: style,
+                  selected: widget.store.themeStyle == style,
+                  brightness: tokens.brightness,
+                  dynamicSeedColor: widget.store.dynamicSeedColor,
+                  onTap: () => widget.store.setThemeStyle(style),
+                ),
+                if (style != AppThemeStyle.values.last)
+                  const SizedBox(height: 8),
+              ],
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ThemeStyleOptionTile extends StatelessWidget {
+  const _ThemeStyleOptionTile({
+    required this.style,
+    required this.selected,
+    required this.brightness,
+    required this.dynamicSeedColor,
+    required this.onTap,
+  });
+
+  final AppThemeStyle style;
+  final bool selected;
+  final Brightness brightness;
+  final Color? dynamicSeedColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final preview = AppThemeTokens.resolve(
+      style: style,
+      brightness: brightness,
+      dynamicSeedColor: dynamicSeedColor,
+    );
+    final subtitleText = style == AppThemeStyle.materialYou
+        ? (dynamicSeedColor != null
+            ? '已读取当前系统壁纸动态主色'
+            : '当前设备不支持动态取色，已启用莫奈紫蓝配色')
+        : style.subtitle;
+
+    return Material(
+      color: selected ? tokens.accentSoft : tokens.surfaceSubtleBg,
+      borderRadius: BorderRadius.circular(tokens.cardRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.all(
+              color: selected ? tokens.accent : tokens.borderSubtle,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              // 主题色板预览胶囊（展示背景 + 卡片 + 主色）
+              Container(
+                width: 40,
+                height: 40,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: preview.canvasBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: preview.borderSubtle),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      height: 11,
+                      decoration: BoxDecoration(
+                        color: preview.accent,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: preview.surfaceBg,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: preview.borderSubtle,
+                                width: 0.7,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Container(
+                          width: 10,
+                          height: 14,
+                          decoration: BoxDecoration(
+                            color: preview.accentSoft,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      style.displayName,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                size: 20,
+                color: selected ? tokens.accent : tokens.textMuted,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -1,6 +1,7 @@
 import type { HolidayYearSchedule } from '@kedado/holiday-data';
 import { getBuiltinHolidayYear } from '@kedado/holiday-data';
 import {
+  SYNC_SCHEMA_VERSION,
   addDays,
   buildMonthCalendarSnapshot,
   computeCompleteDailyTask,
@@ -9,10 +10,13 @@ import {
   evaluateSpecialDay,
   expandReminderEvents,
   getLogicalToday,
+  nextDailyRepeatDate,
+  resolveInitialDailyDueDate,
   type CalendarMonthSnapshot,
   type CreateDailyTaskInput,
   type CreateSpecialDayInput,
   type CreateTodoInput,
+  type DailyRepeatType,
   type DailyTask,
   type DailyTaskLog,
   type DailyTaskPresentation,
@@ -39,6 +43,9 @@ interface DailyTaskRow {
   title: string;
   notes: string;
   due_date: string;
+  repeat_type: DailyRepeatType;
+  repeat_weekdays_json: string;
+  repeat_month_day: number | null;
   reminder_time: string | null;
   reminders_json: string;
   is_archived: number;
@@ -115,6 +122,9 @@ function mapDailyTask(row: DailyTaskRow): DailyTask {
     title: row.title,
     notes: row.notes,
     dueDate: row.due_date,
+    repeatType: row.repeat_type ?? 'daily',
+    repeatWeekdays: parseJson<number[]>(row.repeat_weekdays_json ?? '[]', []),
+    repeatMonthDay: row.repeat_month_day ?? null,
     reminderTime: row.reminder_time,
     reminders: parseJson<ReminderRule[]>(row.reminders_json, []),
     isArchived: Boolean(row.is_archived),
@@ -193,6 +203,35 @@ const INC_SYNC_SEQ_STMT: SqlStatement = {
 };
 const CUR_SYNC_SEQ_EXPR = `(SELECT value FROM sync_meta WHERE key = 'seq')`;
 
+function normalizeAndValidateDailyRepeatRule(input: {
+  repeatType?: DailyRepeatType;
+  repeatWeekdays?: number[];
+  repeatMonthDay?: number | null;
+}): {
+  repeatType: DailyRepeatType;
+  repeatWeekdays: number[];
+  repeatMonthDay: number | null;
+} {
+  const repeatType: DailyRepeatType = input.repeatType ?? 'daily';
+  if (repeatType === 'weekly') {
+    const weekdays = Array.from(
+      new Set((input.repeatWeekdays ?? []).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7)),
+    ).sort((a, b) => a - b);
+    if (weekdays.length === 0) {
+      throw new Error('Validation failed: 每周重复必须至少选择一天');
+    }
+    return { repeatType, repeatWeekdays: weekdays, repeatMonthDay: null };
+  }
+  if (repeatType === 'monthly') {
+    const day = input.repeatMonthDay ?? null;
+    if (day === null || !Number.isInteger(day) || day < 1 || day > 31) {
+      throw new Error('Validation failed: 每月重复必须指定 1-31 日');
+    }
+    return { repeatType, repeatWeekdays: [], repeatMonthDay: day };
+  }
+  return { repeatType, repeatWeekdays: [], repeatMonthDay: null };
+}
+
 function assertValidSpecialDayCalendarDate(item: {
   calendarType: 'solar' | 'lunar';
   originYear: number | null;
@@ -257,7 +296,7 @@ export class KedaDoRepository {
     const whereClause = options?.includeArchived
       ? 'deleted_at IS NULL'
       : 'deleted_at IS NULL AND is_archived = 0';
-    const [rows, todayLogs] = await Promise.all([
+    const [rows, todayLogs, holidayOverrides] = await Promise.all([
       this.db.all<DailyTaskRow>(
         `SELECT * FROM daily_tasks WHERE ${whereClause} ORDER BY sort_order ASC, created_at ASC`,
       ),
@@ -265,11 +304,13 @@ export class KedaDoRepository {
         `SELECT task_id FROM daily_task_logs WHERE target_date = ? AND deleted_at IS NULL`,
         [today],
       ),
+      this.getHolidayOverrides(),
     ]);
     const completedTodaySet = new Set(todayLogs.map((l) => l.task_id));
     return rows.map((r) =>
       evaluateDailyTaskState(mapDailyTask(r), today, {
         completedTodayLog: completedTodaySet.has(r.id),
+        holidayOverrides,
       }),
     );
   }
@@ -285,20 +326,36 @@ export class KedaDoRepository {
   async createDailyTask(input: CreateDailyTaskInput, todayOverride?: string): Promise<DailyTask> {
     const now = Date.now();
     const id = input.id ?? globalThis.crypto.randomUUID();
-    const dueDate = input.dueDate ?? this.getToday(todayOverride, now);
+    const normalizedRule = normalizeAndValidateDailyRepeatRule({
+      repeatType: input.repeatType,
+      repeatWeekdays: input.repeatWeekdays,
+      repeatMonthDay: input.repeatMonthDay,
+    });
+    const holidayOverrides = await this.getHolidayOverrides();
+    const dueDate =
+      input.dueDate ??
+      resolveInitialDailyDueDate(
+        this.getToday(todayOverride, now),
+        normalizedRule,
+        holidayOverrides,
+      );
 
     await this.db.batch([
       INC_SYNC_SEQ_STMT,
       {
         sql: `INSERT INTO daily_tasks (
-          id, title, notes, due_date, reminder_time, reminders_json,
+          id, title, notes, due_date, repeat_type, repeat_weekdays_json, repeat_month_day,
+          reminder_time, reminders_json,
           is_archived, sort_order, created_at, updated_at, deleted_at, sync_seq
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ${CUR_SYNC_SEQ_EXPR})`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ${CUR_SYNC_SEQ_EXPR})`,
         params: [
           id,
           input.title,
           input.notes ?? '',
           dueDate,
+          normalizedRule.repeatType,
+          JSON.stringify(normalizedRule.repeatWeekdays),
+          normalizedRule.repeatMonthDay,
           input.reminderTime ?? null,
           JSON.stringify(input.reminders ?? []),
           input.sortOrder ?? 0,
@@ -314,6 +371,108 @@ export class KedaDoRepository {
   }
 
   async updateDailyTask(id: string, patch: UpdateDailyTaskInput): Promise<DailyTask | null> {
+    const touchesRepeat =
+      patch.repeatType !== undefined ||
+      patch.repeatWeekdays !== undefined ||
+      patch.repeatMonthDay !== undefined;
+
+    if (touchesRepeat) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const existing = await this.getDailyTask(id);
+        if (!existing) return null;
+
+        const mergedRule = normalizeAndValidateDailyRepeatRule({
+          repeatType: patch.repeatType ?? existing.repeatType,
+          repeatWeekdays:
+            patch.repeatWeekdays !== undefined ? patch.repeatWeekdays : existing.repeatWeekdays,
+          repeatMonthDay:
+            patch.repeatMonthDay !== undefined ? patch.repeatMonthDay : existing.repeatMonthDay,
+        });
+
+        const setClauses: string[] = [];
+        const params: SqlParam[] = [];
+        if (patch.title !== undefined) {
+          setClauses.push('title = ?');
+          params.push(patch.title);
+        }
+        if (patch.notes !== undefined) {
+          setClauses.push('notes = ?');
+          params.push(patch.notes);
+        }
+
+        const ruleChanged =
+          existing.repeatType !== mergedRule.repeatType ||
+          JSON.stringify(existing.repeatWeekdays) !== JSON.stringify(mergedRule.repeatWeekdays) ||
+          existing.repeatMonthDay !== mergedRule.repeatMonthDay;
+
+        if (patch.dueDate !== undefined) {
+          setClauses.push('due_date = ?');
+          params.push(patch.dueDate);
+        } else if (ruleChanged) {
+          const today = this.getToday();
+          if (existing.dueDate >= today) {
+            const [holidayOverrides, todayLog] = await Promise.all([
+              this.getHolidayOverrides(),
+              this.db.get<{ id: string }>(
+                `SELECT id FROM daily_task_logs
+                 WHERE task_id = ? AND target_date = ? AND deleted_at IS NULL
+                 LIMIT 1`,
+                [id, today],
+              ),
+            ]);
+            const recomputedDue = todayLog
+              ? nextDailyRepeatDate(today, mergedRule, holidayOverrides)
+              : resolveInitialDailyDueDate(today, mergedRule, holidayOverrides);
+            setClauses.push('due_date = ?');
+            params.push(recomputedDue);
+          }
+        }
+
+        setClauses.push('repeat_type = ?');
+        params.push(mergedRule.repeatType);
+        setClauses.push('repeat_weekdays_json = ?');
+        params.push(JSON.stringify(mergedRule.repeatWeekdays));
+        setClauses.push('repeat_month_day = ?');
+        params.push(mergedRule.repeatMonthDay);
+
+        if (patch.reminderTime !== undefined) {
+          setClauses.push('reminder_time = ?');
+          params.push(patch.reminderTime);
+        }
+        if (patch.reminders !== undefined) {
+          setClauses.push('reminders_json = ?');
+          params.push(JSON.stringify(patch.reminders));
+        }
+        if (patch.isArchived !== undefined) {
+          setClauses.push('is_archived = ?');
+          params.push(patch.isArchived ? 1 : 0);
+        }
+        if (patch.sortOrder !== undefined) {
+          setClauses.push('sort_order = ?');
+          params.push(patch.sortOrder);
+        }
+
+        const versionNow = this.allocVersionTs(existing.updatedAt);
+        setClauses.push('updated_at = ?');
+        params.push(versionNow);
+        setClauses.push(`sync_seq = ${CUR_SYNC_SEQ_EXPR}`);
+        params.push(id, existing.updatedAt);
+
+        const res = await this.db.batch([
+          INC_SYNC_SEQ_STMT,
+          {
+            sql: `UPDATE daily_tasks SET ${setClauses.join(', ')}
+                  WHERE id = ? AND deleted_at IS NULL AND updated_at = ?`,
+            params,
+          },
+        ]);
+        if ((res[1]?.changes ?? 0) > 0) {
+          return this.getDailyTask(id);
+        }
+      }
+      throw new Error(`Conflict: daily task ${id} was modified concurrently`);
+    }
+
     const setClauses: string[] = [];
     const params: (string | number | null)[] = [];
 
@@ -402,7 +561,8 @@ export class KedaDoRepository {
 
       const realNow = Date.now();
       const today = this.getToday(todayOverride, realNow);
-      const transition = computeCompleteDailyTask(existing, today);
+      const holidayOverrides = await this.getHolidayOverrides();
+      const transition = computeCompleteDailyTask(existing, today, { holidayOverrides });
       const logId = deterministicLogId(id, transition.completedTargetDate);
 
       // 同时读取目标日期已有日志（含墓碑），确保新版本严格高于父任务与旧墓碑，杜绝日志版本倒退
@@ -497,6 +657,7 @@ export class KedaDoRepository {
         return {
           task: evaluateDailyTaskState(committedTask, today, {
             completedTodayLog: transition.completedTargetDate === today,
+            holidayOverrides,
           }),
           log,
           wasOverdue: transition.wasOverdue,
@@ -536,11 +697,13 @@ export class KedaDoRepository {
           )
         : null;
 
+      const holidayOverrides = await this.getHolidayOverrides();
       const revert = computeUncompleteDailyTask(
         existing,
         today,
         latestLog?.target_date ?? null,
         completedBusinessDay,
+        { holidayOverrides },
       );
 
       const taskUpdateSql = latestLog
@@ -588,7 +751,10 @@ export class KedaDoRepository {
           updatedAt: versionNow,
         };
         return {
-          task: evaluateDailyTaskState(committedTask, today, { completedTodayLog: false }),
+          task: evaluateDailyTaskState(committedTask, today, {
+            completedTodayLog: false,
+            holidayOverrides,
+          }),
           revertedTargetDate: revert.revertedTargetDate,
         };
       }
@@ -1196,10 +1362,11 @@ export class KedaDoRepository {
     const horizonDays = options?.horizonDays ?? 30;
     const today = this.getToday(options?.today, nowMs);
 
-    const [dailyRows, todoRows, specialRows] = await Promise.all([
+    const [dailyRows, todoRows, specialRows, holidayOverrides] = await Promise.all([
       this.db.all<DailyTaskRow>(`SELECT * FROM daily_tasks WHERE deleted_at IS NULL`),
       this.db.all<TodoRow>(`SELECT * FROM todos WHERE deleted_at IS NULL`),
       this.db.all<SpecialDayRow>(`SELECT * FROM special_days WHERE deleted_at IS NULL`),
+      this.getHolidayOverrides(),
     ]);
 
     return expandReminderEvents({
@@ -1211,6 +1378,7 @@ export class KedaDoRepository {
       windowEndMs: nowMs + horizonDays * 86_400_000,
       tzOffsetMinutes: this.config.defaultTzOffsetMinutes,
       horizonDays,
+      holidayOverrides,
     });
   }
 
@@ -1244,13 +1412,17 @@ export class KedaDoRepository {
       for (const item of payload.changes.dailyTasks) {
         statements.push({
           sql: `INSERT INTO daily_tasks (
-            id, title, notes, due_date, reminder_time, reminders_json,
+            id, title, notes, due_date, repeat_type, repeat_weekdays_json, repeat_month_day,
+            reminder_time, reminders_json,
             is_archived, sort_order, created_at, updated_at, deleted_at, sync_seq
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${CUR_SYNC_SEQ_EXPR})
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${CUR_SYNC_SEQ_EXPR})
           ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             notes = excluded.notes,
             due_date = excluded.due_date,
+            repeat_type = excluded.repeat_type,
+            repeat_weekdays_json = excluded.repeat_weekdays_json,
+            repeat_month_day = excluded.repeat_month_day,
             reminder_time = excluded.reminder_time,
             reminders_json = excluded.reminders_json,
             is_archived = excluded.is_archived,
@@ -1265,6 +1437,9 @@ export class KedaDoRepository {
             item.title,
             item.notes,
             item.dueDate,
+            item.repeatType ?? 'daily',
+            JSON.stringify(item.repeatWeekdays ?? []),
+            item.repeatMonthDay ?? null,
             item.reminderTime,
             JSON.stringify(item.reminders),
             item.isArchived ? 1 : 0,
@@ -1480,6 +1655,7 @@ export class KedaDoRepository {
     return {
       cursor,
       serverTime,
+      schemaVersion: SYNC_SCHEMA_VERSION,
       changes: {
         dailyTasks: dailyRows.map(mapDailyTask),
         dailyTaskLogs: logRows.map(mapDailyTaskLog),

@@ -1300,4 +1300,68 @@ describe('KedaDo Server REST API, Sync, Security & MCP Protocol E2E', () => {
       Date.now = origNow;
     }
   });
+
+  it('validates and normalizes daily repeat rules on REST PATCH and repository create/update', async () => {
+    const db = await createNodeSqliteDb(':memory:');
+    const repo = new KedaDoRepository(db, {
+      defaultTzOffsetMinutes: 480,
+      dayRolloverHour: 0,
+    });
+    const app = createKedaDoApp({ repo, apiKey: API_KEY });
+
+    const created = await repo.createDailyTask({
+      id: 'rep-1',
+      title: '周报',
+      notes: '',
+      repeatType: 'weekly',
+      repeatWeekdays: [5, 1, 5],
+      repeatMonthDay: null,
+      reminderTime: null,
+      reminders: [],
+      sortOrder: 0,
+    });
+    expect(created.repeatWeekdays).toEqual([1, 5]);
+    expect(created.repeatMonthDay).toBeNull();
+
+    // 禁止 PATCH 为 weekly 但无 repeatWeekdays（将 repeatWeekdays 清空）
+    const badWeekly = await app.request('/api/v1/daily-tasks/rep-1', {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ repeatWeekdays: [] }),
+    });
+    expect(badWeekly.status).toBe(400);
+
+    // 禁止 PATCH 为 monthly 但不提供 repeatMonthDay
+    const badMonthly = await app.request('/api/v1/daily-tasks/rep-1', {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ repeatType: 'monthly' }),
+    });
+    expect(badMonthly.status).toBe(400);
+
+    // 切换为 workday 时自动清理 repeatWeekdays 和 repeatMonthDay
+    const okWorkday = await app.request('/api/v1/daily-tasks/rep-1', {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ repeatType: 'workday' }),
+    });
+    expect(okWorkday.status).toBe(200);
+    const body = (await okWorkday.json()) as {
+      repeatType: string;
+      repeatWeekdays: number[];
+      repeatMonthDay: number | null;
+    };
+    expect(body.repeatType).toBe('workday');
+    expect(body.repeatWeekdays).toEqual([]);
+    expect(body.repeatMonthDay).toBeNull();
+  });
 });

@@ -354,7 +354,10 @@ class _TodoEditorSheetState extends State<TodoEditorSheet> {
                 const Spacer(),
                 if (widget.existing != null)
                   IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    icon: Icon(
+                      Icons.delete_outline,
+                      color: context.tokens.overdueRed,
+                    ),
                     onPressed: () async {
                       await widget.store.deleteTodo(widget.existing!);
                       if (context.mounted) Navigator.pop(context);

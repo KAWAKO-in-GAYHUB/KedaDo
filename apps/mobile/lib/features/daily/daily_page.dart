@@ -6,10 +6,12 @@ import '../../core/utils/date_utils.dart';
 import '../../data/app_store.dart';
 import '../common/keyboard_inset_sheet.dart';
 import '../common/reminder_editor_sheet.dart';
+import '../common/tutorial_dialog.dart';
 
 class DailyPage extends StatefulWidget {
-  const DailyPage({super.key, required this.store});
+  const DailyPage({super.key, required this.store, this.onNavigateTab});
   final AppStore store;
+  final ValueChanged<int>? onNavigateTab;
 
   @override
   State<DailyPage> createState() => _DailyPageState();
@@ -17,10 +19,11 @@ class DailyPage extends StatefulWidget {
 
 class _DailyPageState extends State<DailyPage> {
   bool _showCompleted = true;
+  bool _showUpcoming = false;
   final Set<String> _busyTaskIds = <String>{};
 
   Future<void> _openEditor({DailyTask? existing}) async {
-    await showModalBottomSheet<void>(
+    final savedTitle = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -29,6 +32,24 @@ class _DailyPageState extends State<DailyPage> {
         existing: existing,
       ),
     );
+    if (!mounted || savedTitle == null) return;
+    final matched = widget.store.upcomingDaily
+        .where((p) => p.task.title == savedTitle)
+        .firstOrNull;
+    if (matched != null) {
+      setState(() => _showUpcoming = true);
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '已保存「$savedTitle」，下次将于 ${KedaDateUtils.shortMonthDay(matched.task.dueDate)} 出现',
+            ),
+            duration: const Duration(seconds: 3),
+            persist: false,
+          ),
+        );
+    }
   }
 
   Future<void> _onCheck(DailyTaskPresentation item) async {
@@ -39,7 +60,9 @@ class _DailyPageState extends State<DailyPage> {
       if (!mounted) return;
       final msg = res.refreshedToToday
           ? '已补勾 ${KedaDateUtils.shortMonthDay(res.completedTargetDate)} 逾期项，已自动刷新为今日任务'
-          : '已完成「${item.task.title}」，明日自动刷新';
+          : res.wasOverdue
+              ? '已补勾 ${KedaDateUtils.shortMonthDay(res.completedTargetDate)} 逾期项，下次 ${KedaDateUtils.shortMonthDay(res.nextDueDate)} 刷新'
+              : '已完成「${item.task.title}」，下次 ${KedaDateUtils.shortMonthDay(res.nextDueDate)} 自动刷新';
       final expectedDueDate = res.nextDueDate;
       ScaffoldMessenger.of(context)
         ..removeCurrentSnackBar()
@@ -73,11 +96,49 @@ class _DailyPageState extends State<DailyPage> {
     final overdue = widget.store.overdueDaily;
     final dueToday = widget.store.dueTodayDaily;
     final doneToday = widget.store.completedTodayDaily;
+    final upcoming = widget.store.upcomingDaily;
     final total = overdue.length + dueToday.length + doneToday.length;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('每日清单'),
+        centerTitle: false,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Flexible(
+              child: Text(
+                '每日清单',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: () => showOnboardingTutorial(
+                context,
+                onNavigateTab: widget.onNavigateTab,
+              ),
+              icon: const Icon(Icons.help_outline_rounded, size: 16),
+              label: const Text('使用教程'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: tokens.accentSoft,
+                foregroundColor: tokens.accent,
+                shape: const StadiumBorder(),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
         actions: [
           if (widget.store.syncConfig.isConfigured)
             IconButton(
@@ -157,9 +218,31 @@ class _DailyPageState extends State<DailyPage> {
             ),
             const SizedBox(height: 14),
 
-            if (total == 0)
+            if (total == 0 && upcoming.isEmpty)
               _EmptyDailyHint(onAdd: () => _openEditor())
             else ...[
+              if (total == 0 && upcoming.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceBg,
+                      borderRadius: BorderRadius.circular(tokens.cardRadius),
+                      border: Border.all(color: tokens.borderSubtle),
+                    ),
+                    child: Text(
+                      '今日暂无需要打卡的任务，可在下方查看后续重复计划。',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
               if (overdue.isNotEmpty) ...[
                 _SectionHeader(
                   title: '已逾期（勾完自动刷新为今日）',
@@ -212,12 +295,16 @@ class _DailyPageState extends State<DailyPage> {
                           color: tokens.textMuted,
                         ),
                         const SizedBox(width: 4),
-                        Text(
-                          '今日已完成（${doneToday.length}）· 明日自动刷新',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.textMuted,
+                        Expanded(
+                          child: Text(
+                            '今日已完成（${doneToday.length}）· 下个重复日自动刷新',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textMuted,
+                            ),
                           ),
                         ),
                       ],
@@ -242,6 +329,52 @@ class _DailyPageState extends State<DailyPage> {
                             _busyTaskIds.remove(item.task.id);
                           }
                         },
+                        onTap: () => _openEditor(existing: item.task),
+                      ),
+                    ),
+                ],
+              ],
+              if (upcoming.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => _showUpcoming = !_showUpcoming),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          (_showUpcoming || total == 0)
+                              ? Icons.expand_more
+                              : Icons.chevron_right,
+                          size: 18,
+                          color: tokens.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            '后续重复计划（${upcoming.length}）· 未到下次重复日',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_showUpcoming || total == 0) ...[
+                  const SizedBox(height: 6),
+                  for (final item in upcoming)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _DailyTaskTile(
+                        presentation: item,
+                        onCheck: null,
                         onTap: () => _openEditor(existing: item.task),
                       ),
                     ),
@@ -305,7 +438,7 @@ class _DailyTaskTile extends StatelessWidget {
   });
 
   final DailyTaskPresentation presentation;
-  final VoidCallback onCheck;
+  final VoidCallback? onCheck;
   final VoidCallback onTap;
 
   @override
@@ -314,6 +447,8 @@ class _DailyTaskTile extends StatelessWidget {
     final task = presentation.task;
     final isOverdue = presentation.state == DailyTaskViewState.overdue;
     final isDone = presentation.state == DailyTaskViewState.completedToday;
+    final isUpcoming = presentation.state == DailyTaskViewState.upcoming;
+    final repeatLabel = DailyEngine.formatRepeatRule(task);
 
     return Material(
       color: isOverdue ? tokens.overdueSoft : tokens.surfaceBg,
@@ -335,7 +470,7 @@ class _DailyTaskTile extends StatelessWidget {
             children: [
               Checkbox(
                 value: isDone,
-                onChanged: (_) => onCheck(),
+                onChanged: onCheck == null ? null : (_) => onCheck!(),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(5),
                 ),
@@ -354,7 +489,9 @@ class _DailyTaskTile extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w500,
-                        color: isDone ? tokens.textMuted : tokens.textPrimary,
+                        color: (isDone || isUpcoming)
+                            ? tokens.textMuted
+                            : tokens.textPrimary,
                         decoration:
                             isDone ? TextDecoration.lineThrough : null,
                       ),
@@ -364,6 +501,23 @@ class _DailyTaskTile extends StatelessWidget {
                       spacing: 8,
                       runSpacing: 2,
                       children: [
+                        if (task.repeatType != DailyRepeatType.daily)
+                          Text(
+                            repeatLabel,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: tokens.accent,
+                            ),
+                          ),
+                        if (isUpcoming)
+                          Text(
+                            '下次 ${KedaDateUtils.shortMonthDay(task.dueDate)}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: tokens.textMuted,
+                            ),
+                          ),
                         if (isOverdue)
                           Text(
                             '逾期 ${presentation.overdueDays} 天（原定 ${KedaDateUtils.shortMonthDay(task.dueDate)}）',
@@ -375,7 +529,7 @@ class _DailyTaskTile extends StatelessWidget {
                           ),
                         if (task.reminderTime != null)
                           Text(
-                            '每日 ${task.reminderTime}${task.reminders.isNotEmpty ? ' · ${task.reminders.length}条提醒' : ''}',
+                            '${task.reminderTime}${task.reminders.isNotEmpty ? ' · ${task.reminders.length}条提醒' : ''}',
                             style: TextStyle(
                               fontSize: 11.5,
                               color: tokens.textSecondary,
@@ -440,17 +594,38 @@ class _DailyTaskEditorSheet extends StatefulWidget {
 }
 
 class _DailyTaskEditorSheetState extends State<_DailyTaskEditorSheet> {
+  static const List<(int, String)> _weekdayOptions = [
+    (1, '周一'),
+    (2, '周二'),
+    (3, '周三'),
+    (4, '周四'),
+    (5, '周五'),
+    (6, '周六'),
+    (7, '周日'),
+  ];
+
   late final TextEditingController _titleCtrl;
   late final TextEditingController _notesCtrl;
   final FocusNode _titleFocus = FocusNode();
+  late DailyRepeatType _repeatType;
+  late List<int> _repeatWeekdays;
+  late int _repeatMonthDay;
   String? _reminderTime;
   late List<ReminderRule> _reminders;
+  String? _titleError;
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
     _titleCtrl = TextEditingController(text: widget.existing?.title ?? '');
     _notesCtrl = TextEditingController(text: widget.existing?.notes ?? '');
+    final todayDt = KedaDateUtils.parseDateUtc(widget.store.today);
+    _repeatType = widget.existing?.repeatType ?? DailyRepeatType.daily;
+    _repeatWeekdays = (widget.existing?.repeatWeekdays.isNotEmpty ?? false)
+        ? [...widget.existing!.repeatWeekdays]
+        : [todayDt.weekday];
+    _repeatMonthDay = widget.existing?.repeatMonthDay ?? todayDt.day;
     _reminderTime = widget.existing?.reminderTime;
     _reminders = [...(widget.existing?.reminders ?? const [])];
     if (widget.existing == null) {
@@ -486,7 +661,10 @@ class _DailyTaskEditorSheetState extends State<_DailyTaskEditorSheet> {
                 const Spacer(),
                 if (widget.existing != null)
                   IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    icon: Icon(
+                      Icons.delete_outline,
+                      color: context.tokens.overdueRed,
+                    ),
                     onPressed: () async {
                       await widget.store.deleteDailyTask(widget.existing!);
                       if (context.mounted) Navigator.pop(context);
@@ -499,8 +677,12 @@ class _DailyTaskEditorSheetState extends State<_DailyTaskEditorSheet> {
               controller: _titleCtrl,
               focusNode: _titleFocus,
               maxLength: 200,
-              decoration: const InputDecoration(
+              onChanged: (_) {
+                if (_titleError != null) setState(() => _titleError = null);
+              },
+              decoration: InputDecoration(
                 hintText: '例如：背 30 个单词 / 晚间复盘',
+                errorText: _titleError,
                 counterText: '',
               ),
             ),
@@ -515,9 +697,111 @@ class _DailyTaskEditorSheetState extends State<_DailyTaskEditorSheet> {
               ),
             ),
             const SizedBox(height: 12),
+            Text(
+              '重复规则',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: context.tokens.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in const [
+                  (DailyRepeatType.daily, '每日重复（默认）'),
+                  (DailyRepeatType.workday, '工作日（避开调休）'),
+                  (DailyRepeatType.weekly, '每周自定义'),
+                  (DailyRepeatType.monthly, '每月几号'),
+                ])
+                  ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _repeatType == entry.$1,
+                    onSelected: (_) {
+                      setState(() {
+                        _repeatType = entry.$1;
+                        if (_repeatType == DailyRepeatType.weekly &&
+                            _repeatWeekdays.isEmpty) {
+                          _repeatWeekdays = [
+                            KedaDateUtils.parseDateUtc(widget.store.today).weekday,
+                          ];
+                        }
+                      });
+                    },
+                  ),
+              ],
+            ),
+            if (_repeatType == DailyRepeatType.workday) ...[
+              const SizedBox(height: 6),
+              Text(
+                '法定节假日自动跳过，调休补班日自动包含。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.tokens.textMuted,
+                ),
+              ),
+            ],
+            if (_repeatType == DailyRepeatType.weekly) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (dayNum, label) in _weekdayOptions)
+                    FilterChip(
+                      label: Text(label),
+                      selected: _repeatWeekdays.contains(dayNum),
+                      onSelected: (selected) {
+                        setState(() {
+                          if (selected) {
+                            _repeatWeekdays = {
+                              ..._repeatWeekdays,
+                              dayNum,
+                            }.toList()
+                              ..sort();
+                          } else if (_repeatWeekdays.length > 1) {
+                            _repeatWeekdays = _repeatWeekdays
+                                .where((d) => d != dayNum)
+                                .toList();
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+            ],
+            if (_repeatType == DailyRepeatType.monthly) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Text('每月重复日期', style: TextStyle(fontSize: 13.5)),
+                  const Spacer(),
+                  DropdownButton<int>(
+                    value: _repeatMonthDay,
+                    items: [
+                      for (var d = 1; d <= 31; d++)
+                        DropdownMenuItem(value: d, child: Text('每月 $d 号')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _repeatMonthDay = v);
+                    },
+                  ),
+                ],
+              ),
+              Text(
+                '遇到 2 月或小月没有该日期时，自动在该月最后一天重复。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.tokens.textMuted,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
             Row(
               children: [
-                const Text('每日提醒时刻', style: TextStyle(fontSize: 14)),
+                const Text('提醒时刻', style: TextStyle(fontSize: 14)),
                 const Spacer(),
                 if (_reminderTime != null)
                   IconButton(
@@ -568,18 +852,37 @@ class _DailyTaskEditorSheetState extends State<_DailyTaskEditorSheet> {
             ],
             const SizedBox(height: 16),
             FilledButton(
-              onPressed: () async {
-                if (_titleCtrl.text.trim().isEmpty) return;
-                await widget.store.saveDailyTask(
-                  existing: widget.existing,
-                  title: _titleCtrl.text,
-                  notes: _notesCtrl.text,
-                  reminderTime: _reminderTime,
-                  reminders: _reminderTime == null ? const [] : _reminders,
-                );
-                if (context.mounted) Navigator.pop(context);
-              },
-              child: const Text('保存'),
+              onPressed: _saving
+                  ? null
+                  : () async {
+                      final trimmed = _titleCtrl.text.trim();
+                      if (trimmed.isEmpty) {
+                        setState(() => _titleError = '请输入任务标题');
+                        return;
+                      }
+                      setState(() => _saving = true);
+                      try {
+                        await widget.store.saveDailyTask(
+                          existing: widget.existing,
+                          title: trimmed,
+                          notes: _notesCtrl.text,
+                          repeatType: _repeatType,
+                          repeatWeekdays: _repeatType == DailyRepeatType.weekly
+                              ? _repeatWeekdays
+                              : const [],
+                          repeatMonthDay: _repeatType == DailyRepeatType.monthly
+                              ? _repeatMonthDay
+                              : null,
+                          reminderTime: _reminderTime,
+                          reminders:
+                              _reminderTime == null ? const [] : _reminders,
+                        );
+                        if (context.mounted) Navigator.pop(context, trimmed);
+                      } finally {
+                        if (mounted) setState(() => _saving = false);
+                      }
+                    },
+              child: Text(_saving ? '保存中…' : '保存'),
             ),
           ],
         ),

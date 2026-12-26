@@ -1,0 +1,12 @@
+{
+  "identifier": "quick-add-capability",
+  "windows": [
+    "quick-add"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "quick-create",
+    "core:window:allow-hide"
+  ]
+}

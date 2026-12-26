@@ -1,0 +1,154 @@
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+body {
+  margin: 0;
+  color: var(--text);
+  font:
+    14px/1.55 "Segoe UI Variable",
+    "Microsoft YaHei UI",
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  min-width: 0;
+  color: inherit;
+  transition:
+    color 0.14s,
+    background-color 0.14s,
+    border-color 0.14s,
+    box-shadow 0.14s;
+}
+button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: calc(var(--radius) - 3px);
+  padding: 7px 11px;
+  overflow-wrap: anywhere;
+}
+button:hover:not(:disabled) {
+  background-color: var(--subtle);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:focus-visible {
+  outline: 2px solid var(--a);
+  outline-offset: 2px;
+}
+input,
+select,
+textarea {
+  background: var(--subtle);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius) - 3px);
+  color: var(--text);
+  padding: 8px 11px;
+  accent-color: var(--a);
+  width: 100%;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--a);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--a) 14%, transparent);
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+input[type="checkbox"] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+}
+input[type="range"] {
+  cursor: pointer;
+  padding-inline: 0;
+}
+small {
+  color: var(--sub);
+  font-size: 12px;
+}
+.brand-icon,
+.icon {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.brand-icon {
+  width: 34px;
+  height: 34px;
+}
+[data-tone="overdue"] {
+  --ink: var(--overdue);
+  --tint: var(--overdue-soft);
+}
+[data-tone="todo"] {
+  --ink: var(--todo);
+  --tint: var(--todo-soft);
+}
+[data-tone="birthday"] {
+  --ink: var(--birthday);
+  --tint: var(--birthday-soft);
+}
+[data-tone="anniversary"] {
+  --ink: var(--anniversary);
+  --tint: var(--anniversary-soft);
+}
+[data-tone="cumulative"] {
+  --ink: var(--cumulative);
+  --tint: var(--cumulative-soft);
+}
+[data-tone] {
+  color: var(--ink);
+  background: var(--tint);
+  border-radius: 20px;
+  padding: 3px 9px;
+  font-weight: 500;
+}
+.symbol {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+}
+.symbol .icon {
+  width: 17px;
+  height: 17px;
+}
+.off {
+  color: var(--holiday-off);
+}
+.work {
+  color: var(--holiday-work);
+}
+.festival {
+  color: var(--overdue);
+}
+.solar_term {
+  color: var(--a);
+}
+.today {
+  box-shadow: inset 0 0 0 2px var(--a);
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

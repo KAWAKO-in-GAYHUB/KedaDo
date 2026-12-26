@@ -88,12 +88,21 @@ class CalendarMonthSnapshot {
   final String today;
   final List<CalendarMonthCell> cells;
 
-  Map<String, dynamic> toWidgetJson(AppThemeTokens tokens) => {
+  Map<String, dynamic> toWidgetJson(
+    AppThemeTokens tokens, {
+    AppThemeTokens? lightTokens,
+    AppThemeTokens? darkTokens,
+    AppBrightnessMode? brightnessMode,
+  }) =>
+      {
         'year': year,
         'month': month,
         'today': today,
         'title': '$year年$month月',
         'colors': tokens.toWidgetColorMap(),
+        if (lightTokens != null) 'lightColors': lightTokens.toWidgetColorMap(),
+        if (darkTokens != null) 'darkColors': darkTokens.toWidgetColorMap(),
+        if (brightnessMode != null) 'brightnessMode': brightnessMode.id,
         'cells': cells.map((c) => c.toWidgetJson()).toList(),
       };
 }

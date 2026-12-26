@@ -7,8 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetLaunchIntent
@@ -25,8 +29,11 @@ import java.util.Locale
  * 刻答清单（KedaDo）Android 桌面月视图日历小组件。
  * - 使用绝对年月 "YYYY-MM" 索引预缓存的 10 个月月历快照，跨月后默认月与「今」永远指向系统真实当前月；
  * - 渲染期根据设备当前系统日期实时计算 isToday 高亮，不依赖旧缓存里的静态布尔值；
- * - 显式处理跨天/时间变更/开机广播并注册次日 00:00:05 午夜自动刷新闹钟，确保不开 App 也能跨天换蓝圈；
- * - 支持点击 ‹ › 今 原地瞬时切月，点击任意日期格或 + 按钮通过 Deep Link 直达 App。
+ * - 显式处理跨天/时间变更/开机广播并注册次日 00:00:05 午夜自动刷新闹钟，确保不开 App 也能跨天换圈；
+ * - Android 12+ 使用 RemoteViews 原生昼夜双色 API（setColorInt / setColorStateList(notNight, night)），
+ *   在「跟随系统」模式下即使 App 进程被系统回收、无任何广播下发，桌面小组件也能由系统按昼夜双色同步切换；
+ * - Android 7-11 不支持 RemoteViews 文本昼夜双色 API，因此统一按当前实时 UI_MODE_NIGHT_MASK 同步锁定配套的底图与字色，
+ *   彻底避免桌面复用缓存视图时底图切夜色而字色滞留浅色造成的不可读错配，并固定纯白文字配深蓝今日圆圈以保证对比度。
  */
 class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
 
@@ -39,7 +46,35 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
         private const val KEY_DISPLAY_YM_PREFIX = "kedado_widget_display_ym_"
         private const val KEY_MONTHS_BY_YM = "kedado_calendar_months_by_ym_json"
         private const val KEY_FALLBACK_MONTH = "kedado_calendar_month_json"
+        private const val KEY_WIDGET_THEME = "kedado_widget_theme_json"
     }
+
+    private data class WidgetColorSet(
+        val isDark: Boolean,
+        val bg: Int,
+        val border: Int,
+        val textPrimary: Int,
+        val textSecondary: Int,
+        val textMuted: Int,
+        val accent: Int,
+        val onAccent: Int,
+        val accentSoft: Int,
+        val pillBg: Int,
+        val todoColor: Int,
+        val birthdayColor: Int,
+        val anniversaryColor: Int,
+        val cumulativeColor: Int,
+        val holidayOffColor: Int,
+        val holidayWorkColor: Int,
+        val festivalColor: Int,
+    )
+
+    private data class ResolvedWidgetPalette(
+        val followSystem: Boolean,
+        val day: WidgetColorSet,
+        val night: WidgetColorSet,
+        val active: WidgetColorSet,
+    )
 
     private fun displayYmKey(widgetId: Int): String = "$KEY_DISPLAY_YM_PREFIX$widgetId"
 
@@ -122,6 +157,17 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
         super.onReceive(context, intent)
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        val prefs = HomeWidgetPlugin.getData(context)
+        onUpdate(context, appWidgetManager, intArrayOf(appWidgetId), prefs)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -138,26 +184,29 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
                 ?.takeIf { it.isNotBlank() }
                 ?: currentSystemYm
             val payload = resolveMonthPayload(widgetData, displayYm, currentSystemYm)
+            val palette = resolveWidgetPalette(context, widgetData, payload)
 
             val views = RemoteViews(context.packageName, R.layout.widget_calendar_month)
             bindHeaderIntents(context, views, widgetId)
+            val openIntent = HomeWidgetLaunchIntent.getActivity(
+                context,
+                MainActivity::class.java,
+                Uri.parse("kedado://open"),
+            )
+            views.setOnClickPendingIntent(R.id.widget_empty_hint, openIntent)
 
             if (payload == null) {
                 views.setTextViewText(R.id.widget_title, "刻答日历")
+                applyWidgetChrome(views, palette)
                 views.setViewVisibility(R.id.widget_empty_hint, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_grid_container, View.GONE)
-                val openIntent = HomeWidgetLaunchIntent.getActivity(
-                    context,
-                    MainActivity::class.java,
-                    Uri.parse("kedado://open"),
-                )
-                views.setOnClickPendingIntent(R.id.widget_empty_hint, openIntent)
             } else {
                 try {
-                    renderCalendar(context, views, payload, todayDateStr)
+                    renderCalendar(context, views, payload, palette, todayDateStr)
                     views.setViewVisibility(R.id.widget_empty_hint, View.GONE)
                     views.setViewVisibility(R.id.widget_grid_container, View.VISIBLE)
                 } catch (_: Exception) {
+                    applyWidgetChrome(views, palette)
                     views.setViewVisibility(R.id.widget_empty_hint, View.VISIBLE)
                     views.setViewVisibility(R.id.widget_grid_container, View.GONE)
                 }
@@ -307,27 +356,220 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widget_btn_add, addIntent)
     }
 
+    private fun isSystemNightMode(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return uiMode == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun parseColorSet(colors: JSONObject?, defaultDark: Boolean): WidgetColorSet {
+        val isDark = if (colors != null && colors.has("isDark")) {
+            colors.optString("isDark", "false") == "true"
+        } else {
+            defaultDark
+        }
+        val accent = parseColor(colors, "accent", if (isDark) "#60A5FA" else "#2563EB")
+        return WidgetColorSet(
+            isDark = isDark,
+            bg = parseColor(colors, "bg", if (isDark) "#161B22" else "#FFFFFF"),
+            border = parseColor(colors, "border", if (isDark) "#2B3442" else "#E5E8EF"),
+            textPrimary = parseColor(colors, "textPrimary", if (isDark) "#F0F4F8" else "#181C24"),
+            textSecondary = parseColor(colors, "textSecondary", if (isDark) "#A8B6C8" else "#525C70"),
+            textMuted = parseColor(colors, "textMuted", if (isDark) "#909EB2" else "#5F6A7D"),
+            accent = accent,
+            onAccent = parseColor(colors, "onAccent", if (isDark) "#0B1A33" else "#FFFFFF"),
+            accentSoft = parseColor(colors, "accentSoft", if (isDark) "#1A2A42" else "#EBF2FF"),
+            pillBg = parseColor(colors, "pillBg", if (isDark) "#212833" else "#F0F2F6"),
+            todoColor = parseColor(colors, "todoColor", accent.toHexRgb()),
+            birthdayColor = parseColor(colors, "birthdayColor", if (isDark) "#F472B6" else "#BE185D"),
+            anniversaryColor = parseColor(colors, "anniversaryColor", if (isDark) "#A78BFA" else "#6D28D9"),
+            cumulativeColor = parseColor(colors, "cumulativeColor", if (isDark) "#FBBF24" else "#B45309"),
+            holidayOffColor = parseColor(colors, "holidayOffColor", if (isDark) "#4ADE80" else "#15803D"),
+            holidayWorkColor = parseColor(colors, "holidayWorkColor", if (isDark) "#FB923C" else "#C2410C"),
+            festivalColor = parseColor(colors, "festivalColor", if (isDark) "#F87171" else "#C81E1E"),
+        )
+    }
+
+    /**
+     * 解析日/夜双色板与当前激活色板：
+     * - 显式「浅色」或「深色」：day 与 night 均锁定同一套色板，不随系统夜间模式漂移；
+     * - 「跟随系统」：day 使用浅色板、night 使用深色板；Android 12+ 直接写入原生昼夜双色 RemoteViews，
+     *   即使 App 进程已被回收也能由系统桌面 0 延迟即时切换深浅色。
+     */
+    private fun resolveWidgetPalette(
+        context: Context,
+        prefs: SharedPreferences,
+        payload: JSONObject?,
+    ): ResolvedWidgetPalette {
+        val themeRaw = prefs.getString(KEY_WIDGET_THEME, null)
+        val themeObj = if (!themeRaw.isNullOrBlank()) {
+            try {
+                JSONObject(themeRaw)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val mode = themeObj?.optString("brightnessMode", "")?.takeIf { it.isNotBlank() }
+            ?: payload?.optString("brightnessMode", "")?.takeIf { it.isNotBlank() }
+        val lightObj = themeObj?.optJSONObject("lightColors")
+            ?: payload?.optJSONObject("lightColors")
+        val darkObj = themeObj?.optJSONObject("darkColors")
+            ?: payload?.optJSONObject("darkColors")
+        val nightNow = isSystemNightMode(context)
+
+        if (mode != null && (lightObj != null || darkObj != null)) {
+            val lightSet = parseColorSet(lightObj, defaultDark = false)
+            val darkSet = parseColorSet(darkObj, defaultDark = true)
+            return when (mode) {
+                "system" -> ResolvedWidgetPalette(
+                    followSystem = true,
+                    day = lightSet,
+                    night = darkSet,
+                    active = if (nightNow) darkSet else lightSet,
+                )
+                "dark" -> ResolvedWidgetPalette(
+                    followSystem = false,
+                    day = darkSet,
+                    night = darkSet,
+                    active = darkSet,
+                )
+                else -> ResolvedWidgetPalette(
+                    followSystem = false,
+                    day = lightSet,
+                    night = lightSet,
+                    active = lightSet,
+                )
+            }
+        }
+
+        val legacyObj = payload?.optJSONObject("colors")
+        if (legacyObj != null) {
+            val fixed = parseColorSet(legacyObj, defaultDark = false)
+            return ResolvedWidgetPalette(
+                followSystem = false,
+                day = fixed,
+                night = fixed,
+                active = fixed,
+            )
+        }
+
+        // 全新安装尚未打开 App 时，冷启动空态默认跟随系统昼夜
+        val defaultLight = parseColorSet(null, defaultDark = false)
+        val defaultDark = parseColorSet(null, defaultDark = true)
+        return ResolvedWidgetPalette(
+            followSystem = true,
+            day = defaultLight,
+            night = defaultDark,
+            active = if (nightNow) defaultDark else defaultLight,
+        )
+    }
+
+    private fun setThemedTextColor(
+        views: RemoteViews,
+        viewId: Int,
+        dayColor: Int,
+        nightColor: Int,
+        activeColor: Int,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setColorInt(viewId, "setTextColor", dayColor, nightColor)
+        } else {
+            views.setTextColor(viewId, activeColor)
+        }
+    }
+
+    private fun setThemedBgTint(
+        views: RemoteViews,
+        viewId: Int,
+        dayColor: Int,
+        nightColor: Int,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setColorStateList(
+                viewId,
+                "setBackgroundTintList",
+                ColorStateList.valueOf(dayColor),
+                ColorStateList.valueOf(nightColor),
+            )
+        }
+    }
+
+    // API 31+ 由 setColorStateList(day, night) 精准着色；
+    // API 24-30 必须严格与 active 字色保持同一明暗，避免背景走 drawable-night 切换而固定 int 字色滞留导致不可读
+    private fun borderDrawableFor(palette: ResolvedWidgetPalette): Int =
+        if (palette.active.isDark) R.drawable.widget_bg_dark else R.drawable.widget_bg
+
+    private fun innerDrawableFor(palette: ResolvedWidgetPalette): Int =
+        if (palette.active.isDark) R.drawable.widget_inner_bg_dark else R.drawable.widget_inner_bg
+
+    private fun pillDrawableFor(palette: ResolvedWidgetPalette): Int =
+        if (palette.active.isDark) R.drawable.widget_pill_bg_dark else R.drawable.widget_pill_bg
+
+    private fun applyWidgetChrome(rootViews: RemoteViews, palette: ResolvedWidgetPalette) {
+        val day = palette.day
+        val night = palette.night
+        val active = palette.active
+
+        // 外层 1dp 描边 + 内层圆角底板分离，确保 API 31+ 着色后 1dp 主题边框依然清晰可见
+        rootViews.setInt(R.id.widget_border_container, "setBackgroundResource", borderDrawableFor(palette))
+        rootViews.setInt(R.id.widget_root, "setBackgroundResource", innerDrawableFor(palette))
+        setThemedBgTint(rootViews, R.id.widget_border_container, day.border, night.border)
+        setThemedBgTint(rootViews, R.id.widget_root, day.bg, night.bg)
+
+        setThemedTextColor(rootViews, R.id.widget_title, day.textPrimary, night.textPrimary, active.textPrimary)
+        setThemedTextColor(rootViews, R.id.widget_empty_hint, day.textSecondary, night.textSecondary, active.textSecondary)
+
+        val pillRes = pillDrawableFor(palette)
+        val headerButtons = intArrayOf(
+            R.id.widget_btn_prev,
+            R.id.widget_btn_today,
+            R.id.widget_btn_next,
+            R.id.widget_btn_add,
+        )
+        for (btnId in headerButtons) {
+            rootViews.setInt(btnId, "setBackgroundResource", pillRes)
+            setThemedBgTint(rootViews, btnId, day.accentSoft, night.accentSoft)
+        }
+        setThemedTextColor(rootViews, R.id.widget_btn_prev, day.textSecondary, night.textSecondary, active.textSecondary)
+        setThemedTextColor(rootViews, R.id.widget_btn_next, day.textSecondary, night.textSecondary, active.textSecondary)
+        setThemedTextColor(rootViews, R.id.widget_btn_today, day.accent, night.accent, active.accent)
+        setThemedTextColor(rootViews, R.id.widget_btn_add, day.accent, night.accent, active.accent)
+
+        val weekIds = intArrayOf(
+            R.id.widget_week_0,
+            R.id.widget_week_1,
+            R.id.widget_week_2,
+            R.id.widget_week_3,
+            R.id.widget_week_4,
+            R.id.widget_week_5,
+            R.id.widget_week_6,
+        )
+        for (wIdx in weekIds.indices) {
+            if (wIdx >= 5) {
+                setThemedTextColor(rootViews, weekIds[wIdx], day.festivalColor, night.festivalColor, active.festivalColor)
+            } else {
+                setThemedTextColor(rootViews, weekIds[wIdx], day.textMuted, night.textMuted, active.textMuted)
+            }
+        }
+    }
+
     private fun renderCalendar(
         context: Context,
         rootViews: RemoteViews,
         payload: JSONObject,
+        palette: ResolvedWidgetPalette,
         todayDateStr: String,
     ) {
         val title = payload.optString("title", "刻答日历")
         rootViews.setTextViewText(R.id.widget_title, title)
+        applyWidgetChrome(rootViews, palette)
 
-        val colors = payload.optJSONObject("colors")
-        val textPrimary = parseColor(colors, "textPrimary", "#181C24")
-        val textSecondary = parseColor(colors, "textSecondary", "#566074")
-        val textMuted = parseColor(colors, "textMuted", "#7D879A")
-        val accent = parseColor(colors, "accent", "#2563EB")
-        val todoColor = parseColor(colors, "todoColor", "#2563EB")
-        val birthdayColor = parseColor(colors, "birthdayColor", "#DB2777")
-        val anniversaryColor = parseColor(colors, "anniversaryColor", "#7C3AED")
-        val cumulativeColor = parseColor(colors, "cumulativeColor", "#D97706")
-        val holidayOffColor = parseColor(colors, "holidayOffColor", "#16A34A")
-        val holidayWorkColor = parseColor(colors, "holidayWorkColor", "#EA580C")
-        val festivalColor = parseColor(colors, "festivalColor", "#DC2626")
+        val day = palette.day
+        val night = palette.night
+        val active = palette.active
+        val pillRes = pillDrawableFor(palette)
 
         val rowIds = intArrayOf(
             R.id.widget_row_0,
@@ -351,7 +593,7 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
                 val dateStr = cellObj.optString("date", "")
                 val dayNum = cellObj.optInt("day", 1)
                 val inCurrentMonth = cellObj.optBoolean("inCurrentMonth", true)
-                // 实时按设备当前日期判定 isToday，跨天不开 App 也能精准挪动今日高亮蓝圈
+                // 实时按设备当前日期判定 isToday，跨天不开 App 也能精准挪动今日高亮圈
                 val isToday = dateStr == todayDateStr
                 val isWeekend = cellObj.optBoolean("isWeekend", false)
                 val badge = if (cellObj.isNull("badge")) null else cellObj.optString("badge")
@@ -364,25 +606,46 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
 
                 if (isToday) {
                     cellView.setInt(R.id.cell_day, "setBackgroundResource", R.drawable.widget_today_bg)
-                    cellView.setTextColor(R.id.cell_day, Color.WHITE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setThemedBgTint(cellView, R.id.cell_day, day.accent, night.accent)
+                        setThemedTextColor(cellView, R.id.cell_day, day.onAccent, night.onAccent, active.onAccent)
+                    } else {
+                        // Android 7-11 (API 24-30) 圆底固定为 #2563EB，文字固定纯白以保证 >5:1 对比度
+                        cellView.setTextColor(R.id.cell_day, Color.WHITE)
+                    }
                 } else {
                     cellView.setInt(R.id.cell_day, "setBackgroundResource", 0)
-                    val dayColor = when {
-                        !inCurrentMonth -> withAlpha(textMuted, 150)
-                        isWeekend -> textSecondary
-                        else -> textPrimary
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        cellView.setColorStateList(R.id.cell_day, "setBackgroundTintList", null)
                     }
-                    cellView.setTextColor(R.id.cell_day, dayColor)
+                    fun pickDayColor(s: WidgetColorSet): Int = when {
+                        !inCurrentMonth -> withAlpha(s.textMuted, 150)
+                        isWeekend -> s.textSecondary
+                        else -> s.textPrimary
+                    }
+                    setThemedTextColor(
+                        cellView,
+                        R.id.cell_day,
+                        pickDayColor(day),
+                        pickDayColor(night),
+                        pickDayColor(active),
+                    )
                 }
 
                 // 中国大陆法定节假日「休/班」角标
                 if (badge == "off" || badge == "work") {
                     cellView.setViewVisibility(R.id.cell_badge, View.VISIBLE)
                     cellView.setTextViewText(R.id.cell_badge, if (badge == "off") "休" else "班")
-                    val badgeColor = if (badge == "off") holidayOffColor else holidayWorkColor
-                    cellView.setTextColor(
+                    fun pickBadgeColor(s: WidgetColorSet): Int {
+                        val raw = if (badge == "off") s.holidayOffColor else s.holidayWorkColor
+                        return if (inCurrentMonth) raw else withAlpha(raw, 150)
+                    }
+                    setThemedTextColor(
+                        cellView,
                         R.id.cell_badge,
-                        if (inCurrentMonth) badgeColor else withAlpha(badgeColor, 150),
+                        pickBadgeColor(day),
+                        pickBadgeColor(night),
+                        pickBadgeColor(active),
                     )
                 } else {
                     cellView.setViewVisibility(R.id.cell_badge, View.GONE)
@@ -390,33 +653,54 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
 
                 // 副标签：节日 > 节气 > 农历（消费主题导出配色 Token）
                 cellView.setTextViewText(R.id.cell_sub, subLabel)
-                val rawSubColor = when (subLabelType) {
-                    "festival" -> festivalColor
-                    "solar_term" -> accent
-                    else -> textMuted
+                fun pickSubColor(s: WidgetColorSet): Int {
+                    val raw = when (subLabelType) {
+                        "festival" -> s.festivalColor
+                        "solar_term" -> s.accent
+                        else -> s.textMuted
+                    }
+                    return if (inCurrentMonth) raw else withAlpha(raw, 145)
                 }
-                cellView.setTextColor(
+                setThemedTextColor(
+                    cellView,
                     R.id.cell_sub,
-                    if (inCurrentMonth) rawSubColor else withAlpha(rawSubColor, 145),
+                    pickSubColor(day),
+                    pickSubColor(night),
+                    pickSubColor(active),
                 )
 
-                // 非每日提醒标签（最多展示 1 条文字 + 超出显示 +N）
+                // 非每日提醒标签（最多展示 1 条文字 + 超出显示 +N），底板采用中性次级表面 pillBg 以兼容全色系分类字色
                 if (reminders.length() > 0) {
                     val first = reminders.getJSONObject(0)
                     val rTitle = first.optString("title", "")
                     val rKind = first.optString("kind", "todo")
-                    val rColor = when (rKind) {
-                        "birthday" -> birthdayColor
-                        "anniversary_countdown" -> anniversaryColor
-                        "anniversary_cumulative" -> cumulativeColor
-                        else -> todoColor
+                    fun pickReminderColor(s: WidgetColorSet): Int = when (rKind) {
+                        "birthday" -> s.birthdayColor
+                        "anniversary_countdown" -> s.anniversaryColor
+                        "anniversary_cumulative" -> s.cumulativeColor
+                        else -> s.todoColor
                     }
                     cellView.setViewVisibility(R.id.cell_reminder_1, View.VISIBLE)
+                    cellView.setInt(R.id.cell_reminder_1, "setBackgroundResource", pillRes)
+                    setThemedBgTint(cellView, R.id.cell_reminder_1, day.pillBg, night.pillBg)
                     cellView.setTextViewText(R.id.cell_reminder_1, rTitle)
-                    cellView.setTextColor(R.id.cell_reminder_1, rColor)
+                    setThemedTextColor(
+                        cellView,
+                        R.id.cell_reminder_1,
+                        pickReminderColor(day),
+                        pickReminderColor(night),
+                        pickReminderColor(active),
+                    )
 
                     if (reminders.length() > 1) {
                         cellView.setViewVisibility(R.id.cell_reminder_more, View.VISIBLE)
+                        setThemedTextColor(
+                            cellView,
+                            R.id.cell_reminder_more,
+                            day.textSecondary,
+                            night.textSecondary,
+                            active.textSecondary,
+                        )
                         cellView.setTextViewText(
                             R.id.cell_reminder_more,
                             "+${reminders.length() - 1}",
@@ -453,5 +737,9 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
 
     private fun withAlpha(color: Int, alpha: Int): Int {
         return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+    }
+
+    private fun Int.toHexRgb(): String {
+        return String.format(Locale.US, "#%08X", this)
     }
 }

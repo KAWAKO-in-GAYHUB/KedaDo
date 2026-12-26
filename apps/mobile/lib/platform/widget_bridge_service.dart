@@ -14,9 +14,10 @@ class WidgetBridgeService {
   static const String androidProviderName = 'KedaDoCalendarWidgetProvider';
   static const String kCalendarJsonKey = 'kedado_calendar_month_json';
   static const String kCalendarMonthsByYmKey = 'kedado_calendar_months_by_ym_json';
+  static const String kWidgetThemeJsonKey = 'kedado_widget_theme_json';
 
   /// 预生成 [-3, +6] 共 10 个月的月历快照，以绝对年月 "YYYY-MM" 为键存入共享存储，
-  /// 彻底避免跨月后相对偏移键指向旧月份的问题。
+  /// 并同时持久化浅/深两套主题色板与 brightnessMode，确保「跟随系统」脱离 App 进程也能实时切换深浅色。
   Future<void> syncCalendarWidget({
     required int year,
     required int month,
@@ -25,9 +26,28 @@ class WidgetBridgeService {
     required List<SpecialDay> specialDays,
     required Map<int, HolidayYearSchedule> holidayOverrides,
     required AppThemeTokens tokens,
+    AppThemeTokens? lightTokens,
+    AppThemeTokens? darkTokens,
+    AppBrightnessMode brightnessMode = AppBrightnessMode.light,
   }) async {
     if (!Platform.isAndroid) return;
     try {
+      final resolvedLight = lightTokens ??
+          AppThemeTokens.resolve(
+            style: tokens.style,
+            brightness: Brightness.light,
+          );
+      final resolvedDark = darkTokens ??
+          AppThemeTokens.resolve(
+            style: tokens.style,
+            brightness: Brightness.dark,
+          );
+      final themePayload = <String, dynamic>{
+        'brightnessMode': brightnessMode.id,
+        'lightColors': resolvedLight.toWidgetColorMap(),
+        'darkColors': resolvedDark.toWidgetColorMap(),
+      };
+
       final monthsByYm = <String, dynamic>{};
       Map<String, dynamic>? currentMonthPayload;
 
@@ -42,13 +62,22 @@ class WidgetBridgeService {
           specialDays: specialDays,
           holidayOverrides: holidayOverrides,
         );
-        final jsonMap = snapshot.toWidgetJson(tokens);
+        final jsonMap = snapshot.toWidgetJson(
+          tokens,
+          lightTokens: resolvedLight,
+          darkTokens: resolvedDark,
+          brightnessMode: brightnessMode,
+        );
         monthsByYm[ymKey] = jsonMap;
         if (offset == 0) {
           currentMonthPayload = jsonMap;
         }
       }
 
+      await HomeWidget.saveWidgetData<String>(
+        kWidgetThemeJsonKey,
+        jsonEncode(themePayload),
+      );
       await HomeWidget.saveWidgetData<String>(
         kCalendarMonthsByYmKey,
         jsonEncode(monthsByYm),

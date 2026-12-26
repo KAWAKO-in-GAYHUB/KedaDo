@@ -77,6 +77,39 @@ export type SpecialDayType = z.infer<typeof SpecialDayTypeSchema>;
 export const LeapMonthPolicySchema = z.enum(['leap_then_normal', 'normal_only']);
 export type LeapMonthPolicy = z.infer<typeof LeapMonthPolicySchema>;
 
+export const DailyRepeatTypeSchema = z.enum(['daily', 'workday', 'weekly', 'monthly']);
+export type DailyRepeatType = z.infer<typeof DailyRepeatTypeSchema>;
+
+const RepeatWeekdaysSchema = z
+  .array(z.number().int().min(1).max(7))
+  .transform((days) => Array.from(new Set(days)).sort((a, b) => a - b));
+
+const RepeatMonthDaySchema = z.number().int().min(1).max(31).nullable();
+
+function validateDailyRepeatRule(
+  val: {
+    repeatType?: DailyRepeatType;
+    repeatWeekdays?: number[];
+    repeatMonthDay?: number | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (val.repeatType === 'weekly' && (!val.repeatWeekdays || val.repeatWeekdays.length === 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['repeatWeekdays'],
+      message: '每周重复必须至少选择一天',
+    });
+  }
+  if (val.repeatType === 'monthly' && (val.repeatMonthDay === null || val.repeatMonthDay === undefined)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['repeatMonthDay'],
+      message: '每月重复必须指定 1-31 日',
+    });
+  }
+}
+
 // ==================== Entity Schemas ====================
 
 export const DailyTaskSchema = z.object({
@@ -84,6 +117,9 @@ export const DailyTaskSchema = z.object({
   title: z.string().min(1).max(200),
   notes: z.string().max(5000).default(''),
   dueDate: DateStringSchema,
+  repeatType: DailyRepeatTypeSchema.default('daily'),
+  repeatWeekdays: RepeatWeekdaysSchema.default([]),
+  repeatMonthDay: RepeatMonthDaySchema.default(null),
   reminderTime: TimeStringSchema.nullable().default(null),
   reminders: z.array(DailyReminderRuleSchema).default([]),
   isArchived: z.boolean().default(false),
@@ -91,7 +127,7 @@ export const DailyTaskSchema = z.object({
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
   deletedAt: z.number().int().nullable().default(null),
-});
+}).superRefine(validateDailyRepeatRule);
 export type DailyTask = z.infer<typeof DailyTaskSchema>;
 
 export const CreateDailyTaskInputSchema = z.object({
@@ -99,16 +135,22 @@ export const CreateDailyTaskInputSchema = z.object({
   title: z.string().min(1).max(200),
   notes: z.string().max(5000).optional().default(''),
   dueDate: DateStringSchema.optional(),
+  repeatType: DailyRepeatTypeSchema.optional().default('daily'),
+  repeatWeekdays: RepeatWeekdaysSchema.optional().default([]),
+  repeatMonthDay: RepeatMonthDaySchema.optional().default(null),
   reminderTime: TimeStringSchema.nullable().optional().default(null),
   reminders: z.array(DailyReminderRuleSchema).optional().default([]),
   sortOrder: z.number().int().optional().default(0),
-});
+}).superRefine(validateDailyRepeatRule);
 export type CreateDailyTaskInput = z.infer<typeof CreateDailyTaskInputSchema>;
 
 export const UpdateDailyTaskInputSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   notes: z.string().max(5000).optional(),
   dueDate: DateStringSchema.optional(),
+  repeatType: DailyRepeatTypeSchema.optional(),
+  repeatWeekdays: RepeatWeekdaysSchema.optional(),
+  repeatMonthDay: RepeatMonthDaySchema.optional(),
   reminderTime: TimeStringSchema.nullable().optional(),
   reminders: z.array(DailyReminderRuleSchema).optional(),
   isArchived: z.boolean().optional(),
@@ -296,10 +338,14 @@ export const SyncPushPayloadSchema = z.object({
 });
 export type SyncPushPayload = z.infer<typeof SyncPushPayloadSchema>;
 
+export const SYNC_SCHEMA_VERSION = 4;
+
 export interface SyncResponse {
   /** 服务端单调递增同步游标，客户端下次同步以此作为 since */
   cursor: number;
   serverTime: number;
+  /** 同步协议/数据结构版本，客户端用于校验与服务端是否匹配 */
+  schemaVersion?: number;
   changes: {
     dailyTasks: DailyTask[];
     dailyTaskLogs: DailyTaskLog[];

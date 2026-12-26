@@ -368,7 +368,10 @@ class _SpecialDayEditorSheetState extends State<_SpecialDayEditorSheet> {
                 const Spacer(),
                 if (widget.existing != null)
                   IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    icon: Icon(
+                      Icons.delete_outline,
+                      color: context.tokens.overdueRed,
+                    ),
                     onPressed: () async {
                       await widget.store.deleteSpecialDay(widget.existing!);
                       if (context.mounted) Navigator.pop(context);
@@ -623,7 +626,10 @@ class _SpecialDayEditorSheetState extends State<_SpecialDayEditorSheet> {
               const SizedBox(height: 6),
               Text(
                 _validationError!,
-                style: const TextStyle(color: Colors.red, fontSize: 12.5),
+                style: TextStyle(
+                  color: context.tokens.overdueRed,
+                  fontSize: 12.5,
+                ),
               ),
             ],
             const SizedBox(height: 12),

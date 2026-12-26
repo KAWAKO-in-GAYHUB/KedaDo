@@ -1,0 +1,72 @@
+@import "./theme/base.css";
+section {
+  background: var(--paper);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  padding: 15px 18px;
+  height: 100vh;
+  overflow: hidden;
+}
+:root[data-material]:not([data-material="solid"]) section {
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+}
+section > div,
+footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button,
+.preview span:not([data-tone]) {
+  background: var(--soft);
+  color: var(--a);
+}
+button,
+.preview span {
+  padding: 5px 10px;
+  border-radius: 18px;
+  flex: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+input {
+  font-size: 17px;
+  flex: 1;
+}
+.preview {
+  height: 46px;
+  overflow: hidden;
+  white-space: nowrap;
+  gap: 6px;
+}
+.preview span {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-block: 3px;
+}
+small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[role="alert"] {
+  color: var(--overdue);
+}
+footer {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 6px;
+  white-space: nowrap;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+kbd {
+  font:
+    600 11px "Segoe UI",
+    sans-serif;
+  background: var(--subtle);
+  color: var(--sub);
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import '../models/models.dart';
 import '../utils/date_utils.dart';
+import 'daily_engine.dart';
 import 'special_day_engine.dart';
 
 class ScheduledReminderEvent {
@@ -73,6 +74,7 @@ class ReminderEngine {
     required DateTime now,
     int horizonDays = 30,
     int dayRolloverHour = 0,
+    Map<int, HolidayYearSchedule>? holidayOverrides,
   }) {
     final today = KedaDateUtils.logicalToday(
       now: now,
@@ -104,6 +106,14 @@ class ReminderEngine {
       for (var i = 0; i <= horizonDays + extraDays; i++) {
         final d = KedaDateUtils.addDays(startDay, i);
         if (d.compareTo(extendedEnd) > 0) break;
+        if (d != safeDue &&
+            !DailyEngine.matchesTaskRule(
+              task,
+              d,
+              holidayOverrides: holidayOverrides,
+            )) {
+          continue;
+        }
         for (var rIdx = 0; rIdx < task.reminders.length; rIdx++) {
           final rule = task.reminders[rIdx];
           final trigger = computeTriggerTime(d, task.reminderTime!, rule);

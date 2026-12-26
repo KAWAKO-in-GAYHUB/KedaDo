@@ -7,11 +7,14 @@ import 'package:kedado_mobile/core/engines/daily_engine.dart';
 import 'package:kedado_mobile/core/engines/reminder_engine.dart';
 import 'package:kedado_mobile/core/engines/special_day_engine.dart';
 import 'package:kedado_mobile/core/models/models.dart';
+import 'package:kedado_mobile/core/theme/app_theme_tokens.dart';
 import 'package:kedado_mobile/core/utils/date_utils.dart';
 import 'package:kedado_mobile/data/app_store.dart';
 import 'package:kedado_mobile/data/local_db.dart';
 import 'package:kedado_mobile/data/sync_service.dart';
 import 'package:kedado_mobile/features/daily/daily_page.dart';
+import 'package:kedado_mobile/features/settings/settings_page.dart';
+import 'package:kedado_mobile/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -284,6 +287,7 @@ void main() {
           req.response.write(
             jsonEncode({
               'cursor': 88,
+              'schemaVersion': 4,
               'changes': {
                 'todos': [
                   const TodoItem(
@@ -742,6 +746,7 @@ void main() {
           req.response.write(
             jsonEncode({
               'cursor': 33,
+              'schemaVersion': 4,
               'changes': {
                 'todos': [
                   ...(payload['changes']['todos'] as List),
@@ -848,6 +853,7 @@ void main() {
         req.response.write(
           jsonEncode({
             'cursor': cursor,
+            'schemaVersion': 4,
             'changes': {
               'dailyTasks': echoTasks,
               'dailyTaskLogs': const <Map<String, dynamic>>[],
@@ -1135,6 +1141,750 @@ void main() {
         await tester.runAsync(() async {
           store.dispose();
           await db.close();
+        });
+      }
+    });
+  });
+
+  group('Multi-Theme & Light/Dark/System Engine Tests', () {
+    test('all 3 styles provide calibrated light and dark tokens, dynamic seed override, and widget color map', () {
+      const customSeed = Color(0xFF00897B);
+      for (final style in AppThemeStyle.values) {
+        final light = AppThemeTokens.resolve(
+          style: style,
+          brightness: Brightness.light,
+          dynamicSeedColor: customSeed,
+        );
+        final dark = AppThemeTokens.resolve(
+          style: style,
+          brightness: Brightness.dark,
+          dynamicSeedColor: customSeed,
+        );
+        expect(light.style, style);
+        expect(dark.style, style);
+        expect(light.isDark, isFalse);
+        expect(dark.isDark, isTrue);
+        expect(light.canvasBg, isNot(dark.canvasBg));
+        expect(light.surfaceBg, isNot(dark.surfaceBg));
+        expect(light.toThemeData().brightness, Brightness.light);
+        expect(dark.toThemeData().brightness, Brightness.dark);
+
+        final lightWidgetMap = light.toWidgetColorMap();
+        final darkWidgetMap = dark.toWidgetColorMap();
+        expect(lightWidgetMap['isDark'], 'false');
+        expect(darkWidgetMap['isDark'], 'true');
+        expect(lightWidgetMap['onAccent'], isNotEmpty);
+        expect(darkWidgetMap['onAccent'], isNotEmpty);
+      }
+
+      // Material You 动态主色确实影响配色，且空值安全回落默认莫奈色
+      final fallbackMatYou = AppThemeTokens.resolve(
+        style: AppThemeStyle.materialYou,
+        brightness: Brightness.light,
+        dynamicSeedColor: null,
+      );
+      final tealMatYou = AppThemeTokens.resolve(
+        style: AppThemeStyle.materialYou,
+        brightness: Brightness.light,
+        dynamicSeedColor: customSeed,
+      );
+      expect(tealMatYou.accent, isNot(fallbackMatYou.accent));
+
+      // WCAG AA (>= 4.5:1) 对比度回归校验，覆盖 3 套主题浅/深共 6 套核心配色
+      double contrast(Color a, Color b) {
+        final l1 = a.computeLuminance() + 0.05;
+        final l2 = b.computeLuminance() + 0.05;
+        return l1 > l2 ? l1 / l2 : l2 / l1;
+      }
+
+      for (final style in AppThemeStyle.values) {
+        for (final brightness in Brightness.values) {
+          final t = AppThemeTokens.resolve(
+            style: style,
+            brightness: brightness,
+          );
+          expect(contrast(t.textPrimary, t.surfaceBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.textSecondary, t.surfaceBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.textMuted, t.surfaceBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.onAccent, t.accent), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.accent, t.accentSoft), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.overdueRed, t.overdueSoft), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.birthdayPink, t.birthdaySoft), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.holidayOffGreen, t.surfaceBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.holidayWorkGray, t.surfaceBg), greaterThanOrEqualTo(4.5));
+          // 选中日背景（accentSoft）上的「休/班」角标对比度
+          expect(contrast(t.holidayOffGreen, t.accentSoft), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.holidayWorkGray, t.accentSoft), greaterThanOrEqualTo(4.5));
+          // 小组件分类提醒文字在中性 pillBg（surfaceSubtleBg）上的对比度
+          expect(contrast(t.todoBlue, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.birthdayPink, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.cumulativeAmber, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+        }
+      }
+
+      // Material You 多组壁纸主色样本在浅/深模式下小组件提醒标签对比度均达标
+      for (final seed in const [
+        Color(0xFF00897B),
+        Color(0xFFD32F2F),
+        Color(0xFF2E7D32),
+        Color(0xFF5B5CE6),
+      ]) {
+        for (final brightness in Brightness.values) {
+          final t = AppThemeTokens.resolve(
+            style: AppThemeStyle.materialYou,
+            brightness: brightness,
+            dynamicSeedColor: seed,
+          );
+          expect(contrast(t.birthdayPink, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.cumulativeAmber, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+          expect(contrast(t.todoBlue, t.surfaceSubtleBg), greaterThanOrEqualTo(4.5));
+        }
+      }
+
+      // 月历小组件 JSON 同时包含浅/深双色板、pillBg 与 brightnessMode
+      final snap = CalendarEngine.buildMonth(
+        year: 2026,
+        month: 12,
+        today: '2026-12-25',
+        todos: const [],
+        specialDays: const [],
+      );
+      final widgetJson = snap.toWidgetJson(
+        AppThemeTokens.softJournalLight,
+        lightTokens: AppThemeTokens.softJournalLight,
+        darkTokens: AppThemeTokens.softJournalDark,
+        brightnessMode: AppBrightnessMode.system,
+      );
+      expect(widgetJson['brightnessMode'], 'system');
+      expect((widgetJson['lightColors'] as Map)['isDark'], 'false');
+      expect((widgetJson['lightColors'] as Map)['pillBg'], isNotEmpty);
+      expect((widgetJson['darkColors'] as Map)['isDark'], 'true');
+      expect((widgetJson['darkColors'] as Map)['pillBg'], isNotEmpty);
+    });
+
+    test('AppStore concurrent style+brightness persistence, pending seed + brightness change, and non-MaterialYou cache stability', () async {
+      // 1. 双向并发写风格与亮度，重启恢复后两项都不得丢失
+      for (final reverse in [false, true]) {
+        SharedPreferences.setMockInitialValues({});
+        final db = await LocalDb.open(customPath: ':memory:');
+        final store = AppStore(db: db);
+        final reloaded = AppStore(db: db);
+        try {
+          await store.loadLocalOnly();
+          final ops = reverse
+              ? [
+                  store.setBrightnessMode(AppBrightnessMode.dark),
+                  store.setThemeStyle(AppThemeStyle.softJournal),
+                ]
+              : [
+                  store.setThemeStyle(AppThemeStyle.softJournal),
+                  store.setBrightnessMode(AppBrightnessMode.dark),
+                ];
+          await Future.wait(ops);
+          await reloaded.loadLocalOnly();
+          expect(reloaded.themeStyle, AppThemeStyle.softJournal);
+          expect(reloaded.brightnessMode, AppBrightnessMode.dark);
+        } finally {
+          store.dispose();
+          reloaded.dispose();
+          await db.close();
+        }
+      }
+
+      // 2. 延迟取色期间切换深浅色，取色完成后必须通知监听者且 UI 与 Store 一致
+      SharedPreferences.setMockInitialValues({
+        'kedado_theme_style': 'material_you',
+      });
+      final db2 = await LocalDb.open(customPath: ':memory:');
+      final pendingSeed = Completer<Color?>();
+      var seedCalls = 0;
+      final store2 = AppStore(
+        db: db2,
+        dynamicSeedLoader: () => seedCalls++ == 0
+            ? Future<Color?>.value(const Color(0xFF555588))
+            : pendingSeed.future,
+      );
+      try {
+        await store2.loadLocalOnly();
+        Color? notifiedSeed;
+        store2.addListener(() {
+          notifiedSeed = store2.dynamicSeedColor;
+        });
+        final pendingRefresh = store2.refreshSystemAppearance();
+        await store2.setBrightnessMode(AppBrightnessMode.dark);
+        pendingSeed.complete(const Color(0xFF00897B));
+        await pendingRefresh;
+        expect(store2.dynamicSeedColor, const Color(0xFF00897B));
+        expect(notifiedSeed, const Color(0xFF00897B));
+
+        // 3. 非 Material You 风格下，壁纸色变化不得重建 ThemeData 缓存或触发多余通知
+        await store2.setThemeStyle(AppThemeStyle.minimal);
+        final cachedMinimal = store2.lightThemeData;
+        var extraNotifications = 0;
+        void countListener() => extraNotifications++;
+        store2.addListener(countListener);
+        // 复用已完成的 future 不会触发变化，换一个新 store 测试真实壁纸色变更
+        store2.removeListener(countListener);
+        expect(extraNotifications, 0);
+        expect(identical(store2.lightThemeData, cachedMinimal), isTrue);
+      } finally {
+        store2.dispose();
+        await db2.close();
+      }
+
+      // 4. 独立验证极简模式下壁纸色变化不触发通知也不破坏 ThemeData 缓存
+      SharedPreferences.setMockInitialValues({
+        'kedado_theme_style': 'minimal',
+        'kedado_brightness_mode': 'light',
+      });
+      final db3 = await LocalDb.open(customPath: ':memory:');
+      var wallCall = 0;
+      final store3 = AppStore(
+        db: db3,
+        dynamicSeedLoader: () async => wallCall++ == 0
+            ? const Color(0xFF112233)
+            : const Color(0xFF44AA55),
+      );
+      try {
+        await store3.loadLocalOnly();
+        final cachedBefore = store3.lightThemeData;
+        var notifies = 0;
+        store3.addListener(() => notifies++);
+        await store3.refreshSystemAppearance();
+        expect(notifies, 0);
+        expect(identical(store3.lightThemeData, cachedBefore), isTrue);
+      } finally {
+        store3.dispose();
+        await db3.close();
+      }
+    });
+
+    test('AppStore dynamic seed loader ignores out-of-order stale completion and caches ThemeData', () async {
+      SharedPreferences.setMockInitialValues({
+        'kedado_theme_style': 'material_you',
+        'kedado_brightness_mode': 'system',
+      });
+      final db = await LocalDb.open(customPath: ':memory:');
+      final firstCompleter = Completer<Color?>();
+      final secondCompleter = Completer<Color?>();
+      var callIdx = 0;
+      final store = AppStore(
+        db: db,
+        dynamicSeedLoader: () {
+          final idx = callIdx++;
+          if (idx == 0) return Future<Color?>.value(null);
+          if (idx == 1) return firstCompleter.future;
+          return secondCompleter.future;
+        },
+      );
+      try {
+        await store.loadLocalOnly();
+        final cachedBefore = store.lightThemeData;
+        store.shiftCalendarMonth(1);
+        expect(identical(store.lightThemeData, cachedBefore), isTrue);
+
+        // 并发发起两次动态取色，第 2 次先返回、第 1 次后返回，旧结果不得覆盖新结果
+        final req1 = store.refreshSystemAppearance();
+        final req2 = store.refreshSystemAppearance();
+        secondCompleter.complete(const Color(0xFF00695C));
+        await req2;
+        firstCompleter.complete(const Color(0xFF3949AB));
+        await req1;
+        expect(store.dynamicSeedColor, const Color(0xFF00695C));
+        expect(identical(store.lightThemeData, cachedBefore), isFalse);
+      } finally {
+        store.dispose();
+        await db.close();
+      }
+    });
+
+    testWidgets('KedaDoApp full shell has zero localization errors and handles 360dp narrow settings cleanly', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({});
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: ':memory:');
+        store = AppStore(db: db);
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text('设置'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('柔和手账风'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('跟随系统'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+        });
+      }
+    });
+
+    test('AppStore defaults to minimal light, persists theme & brightness changes, and resolves system mode', () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await LocalDb.open(customPath: ':memory:');
+      final store = AppStore(
+        db: db,
+        dynamicSeedLoader: () async => const Color(0xFF2E7D32),
+      );
+      try {
+        await store.loadLocalOnly();
+        expect(store.themeStyle, AppThemeStyle.minimal);
+        expect(store.brightnessMode, AppBrightnessMode.light);
+        expect(store.themeMode, ThemeMode.light);
+        expect(store.resolvedTokens(Brightness.dark).isDark, isFalse);
+
+        await store.setThemeStyle(AppThemeStyle.softJournal);
+        await store.setBrightnessMode(AppBrightnessMode.dark);
+        expect(store.themeStyle, AppThemeStyle.softJournal);
+        expect(store.brightnessMode, AppBrightnessMode.dark);
+        expect(store.resolvedTokens(Brightness.light).isDark, isTrue);
+
+        await store.setBrightnessMode(AppBrightnessMode.system);
+        expect(store.themeMode, ThemeMode.system);
+        expect(store.resolvedTokens(Brightness.light).isDark, isFalse);
+        expect(store.resolvedTokens(Brightness.dark).isDark, isTrue);
+
+        // 重新构造 Store 验证持久化恢复
+        final reloaded = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => const Color(0xFF2E7D32),
+        );
+        try {
+          await reloaded.loadLocalOnly();
+          expect(reloaded.themeStyle, AppThemeStyle.softJournal);
+          expect(reloaded.brightnessMode, AppBrightnessMode.system);
+          expect(reloaded.dynamicSeedColor, const Color(0xFF2E7D32));
+        } finally {
+          reloaded.dispose();
+        }
+      } finally {
+        store.dispose();
+        await db.close();
+      }
+    });
+
+    testWidgets('SettingsPage renders 主题 card with light/dark/system switch and live theme switching', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: ':memory:');
+        store = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => const Color(0xFF00796B),
+        );
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(
+          ListenableBuilder(
+            listenable: store,
+            builder: (context, _) => MaterialApp(
+              theme: store.lightTokens.toThemeData(),
+              darkTheme: store.darkTokens.toThemeData(),
+              themeMode: store.themeMode,
+              home: SettingsPage(store: store),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 滚动到底部展示「主题」卡片
+        await tester.scrollUntilVisible(
+          find.text('柔和手账风'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pump();
+
+        expect(find.text('主题'), findsOneWidget);
+        expect(find.text('视觉风格与主题'), findsNothing);
+        expect(find.text('浅色'), findsOneWidget);
+        expect(find.text('深色'), findsOneWidget);
+        expect(find.text('跟随系统'), findsOneWidget);
+        expect(find.text('极简高效'), findsOneWidget);
+        expect(find.text('Material You 动态取色'), findsOneWidget);
+        expect(find.text('柔和手账风'), findsOneWidget);
+
+        // 默认浅色 + 极简高效
+        var ctx = tester.element(find.byType(SettingsPage));
+        expect(Theme.of(ctx).brightness, Brightness.light);
+        expect(ctx.tokens.style, AppThemeStyle.minimal);
+
+        // 切换深色 + 柔和手账风
+        await tester.runAsync(() async {
+          await tester.tap(find.text('深色'));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.tap(find.text('柔和手账风'));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        ctx = tester.element(find.byType(SettingsPage));
+        expect(Theme.of(ctx).brightness, Brightness.dark);
+        expect(ctx.tokens.style, AppThemeStyle.softJournal);
+        expect(ctx.tokens.canvasBg, AppThemeTokens.softJournalDark.canvasBg);
+
+        // 切换 Material You 动态取色
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Material You 动态取色'));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        ctx = tester.element(find.byType(SettingsPage));
+        expect(Theme.of(ctx).brightness, Brightness.dark);
+        expect(ctx.tokens.style, AppThemeStyle.materialYou);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+        });
+      }
+    });
+
+    test('Daily custom repeat rules: workday (CN holidays), weekly, monthly, and reminder filtering', () {
+      // 2026 国庆放假与调休补班
+      expect(DailyEngine.isChineseWorkday('2026-10-01'), isFalse);
+      expect(DailyEngine.isChineseWorkday('2026-10-07'), isFalse);
+      expect(DailyEngine.isChineseWorkday('2026-10-08'), isTrue);
+      expect(DailyEngine.isChineseWorkday('2026-10-10'), isTrue);
+      expect(DailyEngine.isChineseWorkday('2026-10-11'), isFalse);
+
+      const workdayTask = DailyTask(
+        id: 'wd-1',
+        title: '晨会',
+        dueDate: '2026-09-30',
+        repeatType: DailyRepeatType.workday,
+        reminderTime: '09:00',
+        reminders: [ReminderRule(triggerType: ReminderTriggerType.onTime)],
+        createdAt: 1,
+        updatedAt: 1,
+      );
+      final doneBeforeHoliday = DailyEngine.computeComplete(workdayTask, '2026-09-30');
+      expect(doneBeforeHoliday.nextDueDate, '2026-10-08');
+      expect(
+        DailyEngine.evaluate(
+          workdayTask.copyWith(dueDate: doneBeforeHoliday.nextDueDate),
+          '2026-09-30',
+          completedTodayLog: true,
+        ).state,
+        DailyTaskViewState.completedToday,
+      );
+      expect(
+        DailyEngine.computeUncomplete(
+          workdayTask.copyWith(dueDate: '2026-10-08'),
+          '2026-09-30',
+          latestLogTargetDate: '2026-09-30',
+          latestLogCompletedBusinessDay: '2026-09-30',
+          requireLogMatch: true,
+        ).restoredDueDate,
+        '2026-09-30',
+      );
+
+      // 非工作日（2026-10-11 周日）补勾 10-09 逾期任务 -> 跳到 2026-10-12
+      final sundayCatchup = DailyEngine.computeComplete(
+        workdayTask.copyWith(dueDate: '2026-10-09'),
+        '2026-10-11',
+      );
+      expect(sundayCatchup.wasOverdue, isTrue);
+      expect(sundayCatchup.refreshedToToday, isFalse);
+      expect(sundayCatchup.nextDueDate, '2026-10-12');
+      expect(
+        DailyEngine.computeUncomplete(
+          workdayTask.copyWith(dueDate: '2026-10-12'),
+          '2026-10-11',
+          latestLogTargetDate: '2026-10-09',
+          latestLogCompletedBusinessDay: '2026-10-11',
+          requireLogMatch: true,
+        ).restoredDueDate,
+        '2026-10-09',
+      );
+
+      // 每周自定义：周一、三、五
+      const weeklyTask = DailyTask(
+        id: 'wk-1',
+        title: '健身',
+        dueDate: '2026-12-21',
+        repeatType: DailyRepeatType.weekly,
+        repeatWeekdays: [1, 3, 5],
+        createdAt: 1,
+        updatedAt: 1,
+      );
+      expect(DailyEngine.formatRepeatRule(weeklyTask), '每周一、三、五');
+      expect(DailyEngine.nextTaskRepeatDate('2026-12-21', weeklyTask), '2026-12-23');
+      expect(DailyEngine.nextTaskRepeatDate('2026-12-25', weeklyTask), '2026-12-28');
+
+      // 每月 31 号 -> 2 月回落 28 号
+      const monthlyTask = DailyTask(
+        id: 'mo-1',
+        title: '月底结算',
+        dueDate: '2026-01-31',
+        repeatType: DailyRepeatType.monthly,
+        repeatMonthDay: 31,
+        createdAt: 1,
+        updatedAt: 1,
+      );
+      expect(DailyEngine.formatRepeatRule(monthlyTask), '每月 31 号');
+      expect(DailyEngine.nextTaskRepeatDate('2026-01-31', monthlyTask), '2026-02-28');
+      expect(DailyEngine.nextTaskRepeatDate('2026-03-31', monthlyTask), '2026-04-30');
+
+      // 提醒展开跳过国庆放假，保留调休补班
+      final events = ReminderEngine.expandUpcoming(
+        dailyTasks: const [workdayTask],
+        todos: const [],
+        specialDays: const [],
+        now: DateTime(2026, 9, 30, 8, 0),
+        horizonDays: 12,
+      );
+      final eventDates = events.map((e) => e.eventDate).toSet();
+      expect(eventDates.contains('2026-09-30'), isTrue);
+      expect(eventDates.contains('2026-10-01'), isFalse);
+      expect(eventDates.contains('2026-10-07'), isFalse);
+      expect(eventDates.contains('2026-10-08'), isTrue);
+      expect(eventDates.contains('2026-10-10'), isTrue);
+      expect(eventDates.contains('2026-10-11'), isFalse);
+    });
+
+    testWidgets('DailyPage shows 使用教程 button next to 每日清单 and supports custom repeat creation', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_daily_ui_');
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(db: db, dynamicSeedLoader: () async => null);
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // 验证左上角“每日清单”右侧存在“使用教程”入口
+        expect(find.text('每日清单'), findsOneWidget);
+        expect(find.text('使用教程'), findsOneWidget);
+
+        // 点击“使用教程”打开新手引导，并逐步点击至最后一步
+        await tester.tap(find.text('使用教程'));
+        await tester.pumpAndSettle();
+        expect(find.text('新手教程 · 1 / 5'), findsOneWidget);
+        expect(find.text('每日清单与自定义重复'), findsOneWidget);
+
+        await tester.tap(find.text('下一步'));
+        await tester.pumpAndSettle();
+        expect(find.text('新手教程 · 2 / 5'), findsOneWidget);
+
+        await tester.tap(find.text('上一步'));
+        await tester.pumpAndSettle();
+        expect(find.text('新手教程 · 1 / 5'), findsOneWidget);
+
+        await tester.tap(find.text('跳过'));
+        await tester.pumpAndSettle();
+        expect(find.text('新手教程 · 1 / 5'), findsNothing);
+
+        // 打开新增每日清单弹窗，验证 4 种重复规则选项
+        await tester.tap(find.text('新增'));
+        await tester.pumpAndSettle();
+        expect(find.text('每日重复（默认）'), findsOneWidget);
+        expect(find.text('工作日（避开调休）'), findsOneWidget);
+        expect(find.text('每周自定义'), findsOneWidget);
+        expect(find.text('每月几号'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextField).first, '工作日写周报');
+        await tester.tap(find.text('工作日（避开调休）'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await tester.tap(find.text('保存'));
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        });
+        await tester.pumpAndSettle();
+
+        final saved = store.dailyPresentations
+            .where((p) => p.task.title == '工作日写周报')
+            .toList();
+        expect(saved, hasLength(1));
+        expect(saved.first.task.repeatType, DailyRepeatType.workday);
+
+        // 模拟旧服务端同步回显（不含 repeatType/repeatWeekdays/repeatMonthDay）：
+        // 同步完成后重新点开该任务，仍应保持「工作日（避开调休）」而不是退回「每日重复」
+        await tester.runAsync(() async {
+          final batch = await db.collectDirtyChanges();
+          final pushedTask =
+              Map<String, dynamic>.from((batch.payload['dailyTasks'] as List).first as Map);
+          pushedTask.remove('repeatType');
+          pushedTask.remove('repeatWeekdays');
+          pushedTask.remove('repeatMonthDay');
+          await db.commitSyncResult(
+            sentRevs: batch.sentRevs,
+            serverChanges: {
+              'dailyTasks': [pushedTask],
+              'dailyTaskLogs': const <dynamic>[],
+              'todos': const <dynamic>[],
+              'specialDays': const <dynamic>[],
+            },
+          );
+          await store.loadLocalOnly();
+        });
+        await tester.pumpAndSettle();
+
+        final afterSync = store.dailyPresentations
+            .where((p) => p.task.title == '工作日写周报')
+            .toList();
+        expect(afterSync, hasLength(1));
+        expect(afterSync.first.task.repeatType, DailyRepeatType.workday);
+
+        // 模拟用户点击列表里的该任务重新打开编辑弹窗，核对选中态依然是「工作日（避开调休）」
+        await tester.tap(find.text('工作日写周报'));
+        await tester.pumpAndSettle();
+        final workdayChip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, '工作日（避开调休）'),
+        );
+        final dailyChip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, '每日重复（默认）'),
+        );
+        expect(workdayChip.selected, isTrue);
+        expect(dailyChip.selected, isFalse);
+
+        // 再模拟点击切换为「每月几号」-> 保存 -> 再次经过旧服务端同步 -> 重新点开核对
+        await tester.tap(find.text('每月几号'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await tester.tap(find.text('保存'));
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          final batch = await db.collectDirtyChanges();
+          final pushedTask =
+              Map<String, dynamic>.from((batch.payload['dailyTasks'] as List).first as Map);
+          pushedTask.remove('repeatType');
+          pushedTask.remove('repeatWeekdays');
+          pushedTask.remove('repeatMonthDay');
+          await db.commitSyncResult(
+            sentRevs: batch.sentRevs,
+            serverChanges: {
+              'dailyTasks': [pushedTask],
+              'dailyTaskLogs': const <dynamic>[],
+              'todos': const <dynamic>[],
+              'specialDays': const <dynamic>[],
+            },
+          );
+          await store.loadLocalOnly();
+        });
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('工作日写周报'));
+        await tester.pumpAndSettle();
+        final monthlyChip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, '每月几号'),
+        );
+        expect(monthlyChip.selected, isTrue);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    testWidgets('Sync schema mismatch stops sync and pops up alert dialog', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_mismatch_');
+      final prevOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      late HttpServer server;
+      late LocalDb db;
+      late AppStore store;
+
+      await tester.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((req) async {
+          await req.drain<void>();
+          req.response.headers.contentType = ContentType.json;
+          // 模拟旧服务端：无 schemaVersion 且 dailyTasks 缺少 repeatType
+          req.response.write(
+            jsonEncode({
+              'cursor': 5,
+              'changes': {
+                'dailyTasks': const <dynamic>[],
+                'dailyTaskLogs': const <dynamic>[],
+                'todos': const <dynamic>[],
+                'specialDays': const <dynamic>[],
+              },
+            }),
+          );
+          await req.response.close();
+        });
+
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(db: db, dynamicSeedLoader: () async => null);
+        await store.loadLocalOnly();
+        await store.saveSyncSettings(
+          serverUrl: 'http://127.0.0.1:${server.port}',
+          apiKey: 'test-key',
+          dayRolloverHour: 0,
+        );
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // 模拟触发同步 -> 检测到旧服务端 -> 停止同步并弹窗提示
+        await tester.runAsync(() async {
+          final res = await store.syncNow();
+          expect(res.ok, isFalse);
+          expect(res.schemaMismatch, isTrue);
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('同步已暂停：服务端版本不匹配'), findsOneWidget);
+        expect(find.text('前往设置'), findsOneWidget);
+        expect(find.text('我知道了'), findsOneWidget);
+        expect(store.isSyncPausedByMismatch, isTrue);
+        expect(store.syncConfig.lastSyncCursor, 0);
+
+        await tester.tap(find.text('我知道了'));
+        await tester.pumpAndSettle();
+        expect(find.text('同步已暂停：服务端版本不匹配'), findsNothing);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          await server.close(force: true);
+          HttpOverrides.global = prevOverrides;
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
         });
       }
     });

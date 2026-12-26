@@ -75,8 +75,12 @@ class ReminderRulesEditor extends StatelessWidget {
                 InputChip(
                   label: Text(
                     rules[i].describe(),
-                    style: const TextStyle(fontSize: 12),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: tokens.textPrimary,
+                    ),
                   ),
+                  deleteIconColor: tokens.textSecondary,
                   backgroundColor: tokens.accentSoft,
                   side: BorderSide.none,
                   visualDensity: VisualDensity.compact,

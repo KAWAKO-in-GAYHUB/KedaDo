@@ -1,0 +1,71 @@
+{
+  "productName": "KedaDo",
+  "version": "0.1.0",
+  "identifier": "com.kedado.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "create": false,
+        "label": "main",
+        "visible": false,
+        "title": "刻答清单",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 640,
+        "transparent": true
+      },
+      {
+        "create": false,
+        "label": "quick-add",
+        "url": "quick-add.html",
+        "title": "刻答清单 · 快速录入",
+        "width": 644,
+        "height": 156,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "center": true,
+        "shadow": false
+      },
+      {
+        "create": false,
+        "label": "widget",
+        "url": "widget.html",
+        "title": "刻答清单 · 桌面微件",
+        "width": 380,
+        "height": 490,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "resizable": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "center": true,
+        "shadow": false,
+        "minWidth": 320,
+        "minHeight": 380
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CreateDailyTaskInputSchema,
   CreateSpecialDayInputSchema,
   DailyReminderRuleSchema,
   DateStringSchema,
@@ -10,8 +11,12 @@ import {
   evaluateSpecialDay,
   expandReminderEvents,
   findNextCountdownOccurrence,
+  formatDailyRepeatRule,
   getLunarAndTermInfo,
+  isChineseWorkday,
   localDateTimeToUtcMs,
+  nextDailyRepeatDate,
+  resolveInitialDailyDueDate,
   type DailyTask,
   type SpecialDay,
   type TodoItem,
@@ -23,6 +28,9 @@ function makeDailyTask(overrides: Partial<DailyTask> = {}): DailyTask {
     title: '背 30 个单词',
     notes: '',
     dueDate: '2026-12-21',
+    repeatType: 'daily',
+    repeatWeekdays: [],
+    repeatMonthDay: null,
     reminderTime: '21:00',
     reminders: [
       { triggerType: 'on_time', offsetValue: 0 },
@@ -368,6 +376,9 @@ describe('Reminder Engine & Month Calendar Snapshot', () => {
       title: '每日阅读',
       notes: '',
       dueDate: '2026-12-25',
+      repeatType: 'daily',
+      repeatWeekdays: [],
+      repeatMonthDay: null,
       reminderTime: '09:00',
       reminders: [{ triggerType: 'before_hours', offsetValue: 48 }],
       isArchived: false,
@@ -427,5 +438,119 @@ describe('Reminder Engine & Month Calendar Snapshot', () => {
       horizonDays: 1,
     });
     expect(bday365.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('supports custom daily repeat rules: workday with CN statutory holidays/adjustments, weekly, monthly, and filtered reminders', () => {
+    // 2026 国庆：10-01..10-07 放假(off)，10-08 周四上班，10-10 周六调休补班(work)
+    expect(isChineseWorkday('2026-10-01')).toBe(false);
+    expect(isChineseWorkday('2026-10-07')).toBe(false);
+    expect(isChineseWorkday('2026-10-08')).toBe(true);
+    expect(isChineseWorkday('2026-10-10')).toBe(true);
+    expect(isChineseWorkday('2026-10-11')).toBe(false); // 周日正常休息
+
+    const workdayTask = makeDailyTask({
+      id: 'dt-workday',
+      title: '晨会站会',
+      dueDate: '2026-09-30',
+      repeatType: 'workday',
+    });
+    // 9月30日完成 -> 自动跳过 10-01..10-07 国庆假期，下次为 2026-10-08
+    const wdComplete = computeCompleteDailyTask(workdayTask, '2026-09-30');
+    expect(wdComplete.nextDueDate).toBe('2026-10-08');
+    // 完成当天状态应判为 completed_today，且可撤销回 2026-09-30
+    const wdDone = { ...workdayTask, dueDate: wdComplete.nextDueDate };
+    expect(
+      evaluateDailyTaskState(wdDone, '2026-09-30', { completedTodayLog: true }).state,
+    ).toBe('completed_today');
+    expect(
+      computeUncompleteDailyTask(wdDone, '2026-09-30', '2026-09-30', '2026-09-30')
+        .restoredDueDate,
+    ).toBe('2026-09-30');
+
+    // 10月9日周五完成 -> 10月10日周六是调休补班，必须落在 2026-10-10
+    expect(nextDailyRepeatDate('2026-10-09', workdayTask)).toBe('2026-10-10');
+    // 非工作日（2026-10-11 周日）补勾逾期的工作日任务（原定 2026-10-09）-> 直接跳到 2026-10-12 周一
+    const overdueCatchup = computeCompleteDailyTask(
+      { ...workdayTask, dueDate: '2026-10-09' },
+      '2026-10-11',
+    );
+    expect(overdueCatchup.wasOverdue).toBe(true);
+    expect(overdueCatchup.refreshedToToday).toBe(false);
+    expect(overdueCatchup.nextDueDate).toBe('2026-10-12');
+    // 当天撤销补勾 -> 恢复为 2026-10-09
+    expect(
+      computeUncompleteDailyTask(
+        { ...workdayTask, dueDate: '2026-10-12' },
+        '2026-10-11',
+        '2026-10-09',
+        '2026-10-11',
+      ).restoredDueDate,
+    ).toBe('2026-10-09');
+
+    // 每周自定义：周一、三、五
+    const weeklyTask = makeDailyTask({
+      id: 'dt-weekly',
+      dueDate: '2026-12-21', // 周一
+      repeatType: 'weekly',
+      repeatWeekdays: [1, 3, 5],
+    });
+    expect(formatDailyRepeatRule(weeklyTask)).toBe('每周一、三、五');
+    expect(nextDailyRepeatDate('2026-12-21', weeklyTask)).toBe('2026-12-23');
+    expect(nextDailyRepeatDate('2026-12-25', weeklyTask)).toBe('2026-12-28');
+    // 初始日期落在周二(12-22)应自动对齐到周三(12-23)
+    expect(resolveInitialDailyDueDate('2026-12-22', weeklyTask)).toBe('2026-12-23');
+
+    // 每月 31 号：遇 2 月回落 28 号，遇 4 月回落 30 号
+    const monthlyTask = makeDailyTask({
+      id: 'dt-monthly',
+      dueDate: '2026-01-31',
+      repeatType: 'monthly',
+      repeatMonthDay: 31,
+    });
+    expect(formatDailyRepeatRule(monthlyTask)).toBe('每月 31 号');
+    expect(nextDailyRepeatDate('2026-01-31', monthlyTask)).toBe('2026-02-28');
+    expect(nextDailyRepeatDate('2026-03-31', monthlyTask)).toBe('2026-04-30');
+
+    // 提醒展开跳过非重复日
+    const reminders = expandReminderEvents({
+      dailyTasks: [
+        {
+          ...workdayTask,
+          dueDate: '2026-09-30',
+          reminderTime: '09:00',
+          reminders: [{ triggerType: 'on_time', offsetValue: 0 }],
+        },
+      ],
+      todos: [],
+      specialDays: [],
+      today: '2026-09-30',
+      windowStartMs: localDateTimeToUtcMs('2026-09-30', '00:00', 480),
+      windowEndMs: localDateTimeToUtcMs('2026-10-12', '23:59', 480),
+      tzOffsetMinutes: 480,
+      horizonDays: 14,
+    });
+    const eventDates = reminders.map((e) => e.eventDate);
+    expect(eventDates).toContain('2026-09-30');
+    expect(eventDates).not.toContain('2026-10-01');
+    expect(eventDates).not.toContain('2026-10-07');
+    expect(eventDates).toContain('2026-10-08');
+    expect(eventDates).toContain('2026-10-10');
+    expect(eventDates).not.toContain('2026-10-11');
+
+    // Schema 校验
+    expect(
+      CreateDailyTaskInputSchema.safeParse({
+        title: '非法每周',
+        repeatType: 'weekly',
+        repeatWeekdays: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateDailyTaskInputSchema.safeParse({
+        title: '非法每月',
+        repeatType: 'monthly',
+        repeatMonthDay: null,
+      }).success,
+    ).toBe(false);
   });
 });

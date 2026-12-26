@@ -136,12 +136,31 @@ enum LeapMonthPolicy {
       raw == 'normal_only' ? LeapMonthPolicy.normalOnly : LeapMonthPolicy.leapThenNormal;
 }
 
+enum DailyRepeatType {
+  daily('daily', '每日重复'),
+  workday('workday', '工作日重复'),
+  weekly('weekly', '自定义每周重复'),
+  monthly('monthly', '每月指定日期重复');
+
+  const DailyRepeatType(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static DailyRepeatType fromWire(String raw) => DailyRepeatType.values.firstWhere(
+        (e) => e.wire == raw,
+        orElse: () => DailyRepeatType.daily,
+      );
+}
+
 class DailyTask {
   const DailyTask({
     required this.id,
     required this.title,
     this.notes = '',
     required this.dueDate,
+    this.repeatType = DailyRepeatType.daily,
+    this.repeatWeekdays = const [],
+    this.repeatMonthDay,
     this.reminderTime,
     this.reminders = const [],
     this.isArchived = false,
@@ -155,6 +174,9 @@ class DailyTask {
   final String title;
   final String notes;
   final String dueDate;
+  final DailyRepeatType repeatType;
+  final List<int> repeatWeekdays;
+  final int? repeatMonthDay;
   final String? reminderTime;
   final List<ReminderRule> reminders;
   final bool isArchived;
@@ -167,6 +189,9 @@ class DailyTask {
     String? title,
     String? notes,
     String? dueDate,
+    DailyRepeatType? repeatType,
+    List<int>? repeatWeekdays,
+    int? Function()? repeatMonthDay,
     String? Function()? reminderTime,
     List<ReminderRule>? reminders,
     bool? isArchived,
@@ -179,6 +204,10 @@ class DailyTask {
       title: title ?? this.title,
       notes: notes ?? this.notes,
       dueDate: dueDate ?? this.dueDate,
+      repeatType: repeatType ?? this.repeatType,
+      repeatWeekdays: repeatWeekdays ?? this.repeatWeekdays,
+      repeatMonthDay:
+          repeatMonthDay != null ? repeatMonthDay() : this.repeatMonthDay,
       reminderTime: reminderTime != null ? reminderTime() : this.reminderTime,
       reminders: reminders ?? this.reminders,
       isArchived: isArchived ?? this.isArchived,
@@ -194,6 +223,9 @@ class DailyTask {
         'title': title,
         'notes': notes,
         'dueDate': dueDate,
+        'repeatType': repeatType.wire,
+        'repeatWeekdays': repeatWeekdays,
+        'repeatMonthDay': repeatMonthDay,
         'reminderTime': reminderTime,
         'reminders': reminders.map((e) => e.toJson()).toList(),
         'isArchived': isArchived,
@@ -203,11 +235,35 @@ class DailyTask {
         'deletedAt': deletedAt,
       };
 
+  static List<int> _parseWeekdays(dynamic raw) {
+    if (raw is! List) return const [];
+    final set = <int>{};
+    for (final e in raw) {
+      final n = (e as num?)?.toInt();
+      if (n != null && n >= 1 && n <= 7) set.add(n);
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  static List<int> _parseWeekdaysJson(String raw) {
+    try {
+      return _parseWeekdays(jsonDecode(raw));
+    } catch (_) {
+      return const [];
+    }
+  }
+
   factory DailyTask.fromSyncJson(Map<String, dynamic> json) => DailyTask(
         id: json['id'] as String,
         title: json['title'] as String,
         notes: (json['notes'] as String?) ?? '',
         dueDate: json['dueDate'] as String,
+        repeatType: DailyRepeatType.fromWire(
+          (json['repeatType'] as String?) ?? 'daily',
+        ),
+        repeatWeekdays: _parseWeekdays(json['repeatWeekdays']),
+        repeatMonthDay: (json['repeatMonthDay'] as num?)?.toInt(),
         reminderTime: json['reminderTime'] as String?,
         reminders: ((json['reminders'] as List<dynamic>?) ?? [])
             .map((e) => ReminderRule.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -224,6 +280,9 @@ class DailyTask {
         'title': title,
         'notes': notes,
         'due_date': dueDate,
+        'repeat_type': repeatType.wire,
+        'repeat_weekdays_json': jsonEncode(repeatWeekdays),
+        'repeat_month_day': repeatMonthDay,
         'reminder_time': reminderTime,
         'reminders_json': ReminderRule.listToJsonString(reminders),
         'is_archived': isArchived ? 1 : 0,
@@ -238,6 +297,13 @@ class DailyTask {
         title: row['title'] as String,
         notes: (row['notes'] as String?) ?? '',
         dueDate: row['due_date'] as String,
+        repeatType: DailyRepeatType.fromWire(
+          (row['repeat_type'] as String?) ?? 'daily',
+        ),
+        repeatWeekdays: _parseWeekdaysJson(
+          (row['repeat_weekdays_json'] as String?) ?? '[]',
+        ),
+        repeatMonthDay: row['repeat_month_day'] as int?,
         reminderTime: row['reminder_time'] as String?,
         reminders: ReminderRule.listFromJsonString(
           (row['reminders_json'] as String?) ?? '[]',

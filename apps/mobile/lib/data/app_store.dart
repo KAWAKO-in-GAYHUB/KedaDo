@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show Brightness, Color, PlatformDispatcher;
 import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart' show ThemeData, ThemeMode;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../core/engines/calendar_engine.dart';
 import '../core/engines/daily_engine.dart';
@@ -8,6 +11,7 @@ import '../core/engines/special_day_engine.dart';
 import '../core/models/models.dart';
 import '../core/theme/app_theme_tokens.dart';
 import '../core/utils/date_utils.dart';
+import '../platform/dynamic_theme_service.dart';
 import '../platform/notification_service.dart';
 import '../platform/widget_bridge_service.dart';
 import 'local_db.dart';
@@ -17,17 +21,93 @@ class AppStore extends ChangeNotifier {
   AppStore({
     required this.db,
     SyncService? syncService,
-  }) : _syncService = syncService ?? SyncService();
+    Future<Color?> Function()? dynamicSeedLoader,
+  })  : _syncService = syncService ?? SyncService(),
+        _dynamicSeedLoader = dynamicSeedLoader ??
+            DynamicThemeService.instance.loadSystemDynamicSeedColor;
+
+  static const String _kThemeStyleKey = 'kedado_theme_style';
+  static const String _kBrightnessModeKey = 'kedado_brightness_mode';
 
   final LocalDb db;
   final SyncService _syncService;
+  final Future<Color?> Function() _dynamicSeedLoader;
   final Uuid _uuid = const Uuid();
   Timer? _autoSyncDebounce;
   int _lastWriteTs = 0;
   String _lastObservedToday = KedaDateUtils.logicalToday();
 
-  final AppThemeTokens _tokens = AppThemeTokens.minimalLight;
-  AppThemeTokens get tokens => _tokens;
+  AppThemeStyle _themeStyle = AppThemeStyle.minimal;
+  AppBrightnessMode _brightnessMode = AppBrightnessMode.light;
+  Color? _dynamicSeedColor;
+  int _seedLoadEpoch = 0;
+  int _themePersistEpoch = 0;
+  int _widgetSyncEpoch = 0;
+  String? _lastSyncedWidgetThemeSignature;
+
+  String? _cachedThemeCacheKey;
+  ThemeData? _cachedLightThemeData;
+  ThemeData? _cachedDarkThemeData;
+
+  AppThemeStyle get themeStyle => _themeStyle;
+  AppBrightnessMode get brightnessMode => _brightnessMode;
+  ThemeMode get themeMode => _brightnessMode.themeMode;
+  Color? get dynamicSeedColor => _dynamicSeedColor;
+
+  AppThemeTokens get lightTokens => AppThemeTokens.resolve(
+        style: _themeStyle,
+        brightness: Brightness.light,
+        dynamicSeedColor: _dynamicSeedColor,
+      );
+
+  AppThemeTokens get darkTokens => AppThemeTokens.resolve(
+        style: _themeStyle,
+        brightness: Brightness.dark,
+        dynamicSeedColor: _dynamicSeedColor,
+      );
+
+  String _effectiveThemeSeedKey() => _themeStyle == AppThemeStyle.materialYou
+      ? '${_dynamicSeedColor?.toARGB32()}'
+      : 'fixed';
+
+  void _ensureThemeDataCache() {
+    final key = '${_themeStyle.id}:${_effectiveThemeSeedKey()}';
+    if (_cachedThemeCacheKey == key &&
+        _cachedLightThemeData != null &&
+        _cachedDarkThemeData != null) {
+      return;
+    }
+    _cachedThemeCacheKey = key;
+    _cachedLightThemeData = lightTokens.toThemeData();
+    _cachedDarkThemeData = darkTokens.toThemeData();
+  }
+
+  ThemeData get lightThemeData {
+    _ensureThemeDataCache();
+    return _cachedLightThemeData!;
+  }
+
+  ThemeData get darkThemeData {
+    _ensureThemeDataCache();
+    return _cachedDarkThemeData!;
+  }
+
+  AppThemeTokens resolvedTokens([Brightness? platformBrightness]) {
+    final effectiveBrightness = switch (_brightnessMode) {
+      AppBrightnessMode.light => Brightness.light,
+      AppBrightnessMode.dark => Brightness.dark,
+      AppBrightnessMode.system =>
+        platformBrightness ?? PlatformDispatcher.instance.platformBrightness,
+    };
+    return effectiveBrightness == Brightness.dark ? darkTokens : lightTokens;
+  }
+
+  AppThemeTokens get tokens => resolvedTokens();
+
+  String _currentWidgetThemeSignature([Brightness? platformBrightness]) {
+    final effective = resolvedTokens(platformBrightness).brightness;
+    return '${_themeStyle.id}:${_brightnessMode.id}:${effective.name}:${_effectiveThemeSeedKey()}';
+  }
 
   SyncConfig _syncConfig = const SyncConfig(
     serverUrl: '',
@@ -42,6 +122,18 @@ class AppStore extends ChangeNotifier {
 
   String? _lastSyncMessage;
   String? get lastSyncMessage => _lastSyncMessage;
+
+  String? _syncMismatchMessage;
+  String? get syncMismatchMessage => _syncMismatchMessage;
+
+  bool _syncPausedByMismatch = false;
+  bool get isSyncPausedByMismatch => _syncPausedByMismatch;
+
+  void clearSyncMismatchAlert() {
+    if (_syncMismatchMessage == null) return;
+    _syncMismatchMessage = null;
+    notifyListeners();
+  }
 
   int _scheduledAlarmCount = 0;
   int get scheduledAlarmCount => _scheduledAlarmCount;
@@ -80,7 +172,7 @@ class AppStore extends ChangeNotifier {
   }
 
   void _scheduleAutoSync() {
-    if (!_syncConfig.isConfigured) return;
+    if (!_syncConfig.isConfigured || _syncPausedByMismatch) return;
     _autoSyncDebounce?.cancel();
     _autoSyncDebounce = Timer(const Duration(milliseconds: 500), () {
       syncNow(silent: true);
@@ -99,6 +191,7 @@ class AppStore extends ChangeNotifier {
           t,
           today,
           completedTodayLog: _completedTodayTaskIds.contains(t.id),
+          holidayOverrides: _holidayOverrides,
         ),
       )
       .toList();
@@ -113,6 +206,10 @@ class AppStore extends ChangeNotifier {
 
   List<DailyTaskPresentation> get completedTodayDaily => dailyPresentations
       .where((p) => p.state == DailyTaskViewState.completedToday)
+      .toList();
+
+  List<DailyTaskPresentation> get upcomingDaily => dailyPresentations
+      .where((p) => p.state == DailyTaskViewState.upcoming)
       .toList();
 
   List<TodoItem> get allTodos => _todos;
@@ -195,6 +292,11 @@ class AppStore extends ChangeNotifier {
   /// 仅加载本地数据，毫秒级完成后立即进首屏，不阻塞在网络请求上
   Future<void> loadLocalOnly() async {
     _syncConfig = await _syncService.loadConfig();
+    final prefs = await SharedPreferences.getInstance();
+    _themeStyle = AppThemeStyle.fromId(prefs.getString(_kThemeStyleKey));
+    _brightnessMode =
+        AppBrightnessMode.fromId(prefs.getString(_kBrightnessModeKey));
+    await _loadDynamicSeedLatest();
     final t = today;
     _lastObservedToday = t;
     final parts = t.split('-');
@@ -202,6 +304,94 @@ class AppStore extends ChangeNotifier {
     _calendarMonth = int.parse(parts[1]);
     _selectedDate = t;
     await _reloadFromDb();
+  }
+
+  Future<bool> _loadDynamicSeedLatest() async {
+    final epoch = ++_seedLoadEpoch;
+    final latestSeed = await _dynamicSeedLoader();
+    if (epoch != _seedLoadEpoch) return false;
+    if (latestSeed == _dynamicSeedColor) return false;
+    _dynamicSeedColor = latestSeed;
+    return true;
+  }
+
+  /// 统一落盘当前最新的主题风格与深浅色模式快照，彻底消除并发切换风格+亮度时的丢写竞态
+  Future<void> _persistThemePrefs() async {
+    final persistEpoch = ++_themePersistEpoch;
+    final styleId = _themeStyle.id;
+    final modeId = _brightnessMode.id;
+    final prefs = await SharedPreferences.getInstance();
+    if (persistEpoch != _themePersistEpoch) return;
+    await prefs.setString(_kThemeStyleKey, styleId);
+    if (persistEpoch != _themePersistEpoch) return;
+    await prefs.setString(_kBrightnessModeKey, modeId);
+  }
+
+  Future<void> setThemeStyle(AppThemeStyle style) async {
+    if (_themeStyle == style) return;
+    _themeStyle = style;
+    notifyListeners();
+    await _persistThemePrefs();
+    if (style == AppThemeStyle.materialYou) {
+      final seedChanged = await _loadDynamicSeedLatest();
+      if (seedChanged && _themeStyle == AppThemeStyle.materialYou) {
+        notifyListeners();
+      }
+    }
+    await _syncWidgetWithCurrentTheme();
+  }
+
+  Future<void> setBrightnessMode(AppBrightnessMode mode) async {
+    if (_brightnessMode == mode) return;
+    _brightnessMode = mode;
+    notifyListeners();
+    await _persistThemePrefs();
+    await _syncWidgetWithCurrentTheme();
+  }
+
+  /// 系统深浅色切换或壁纸动态色变化时同步刷新 UI 与桌面小组件
+  Future<void> refreshSystemAppearance() async {
+    final seedChanged = await _loadDynamicSeedLatest();
+    final affectsCurrentUi =
+        seedChanged && _themeStyle == AppThemeStyle.materialYou;
+    if (affectsCurrentUi) {
+      notifyListeners();
+    }
+    final nextSig = _currentWidgetThemeSignature();
+    if (affectsCurrentUi || nextSig != _lastSyncedWidgetThemeSignature) {
+      await _syncWidgetWithCurrentTheme();
+    }
+  }
+
+  Future<void> _syncWidgetWithCurrentTheme() async {
+    final syncEpoch = ++_widgetSyncEpoch;
+    try {
+      final t = today;
+      final parts = t.split('-');
+      final sig = _currentWidgetThemeSignature();
+      final currentTokens = resolvedTokens();
+      final currentLight = lightTokens;
+      final currentDark = darkTokens;
+      final currentMode = _brightnessMode;
+      if (syncEpoch != _widgetSyncEpoch) return;
+      await WidgetBridgeService.instance.syncCalendarWidget(
+        year: int.parse(parts[0]),
+        month: int.parse(parts[1]),
+        today: t,
+        todos: _todos,
+        specialDays: _specialDays,
+        holidayOverrides: _holidayOverrides,
+        tokens: currentTokens,
+        lightTokens: currentLight,
+        darkTokens: currentDark,
+        brightnessMode: currentMode,
+      );
+      if (syncEpoch == _widgetSyncEpoch) {
+        _lastSyncedWidgetThemeSignature = sig;
+      }
+    } catch (e) {
+      debugPrint('[KedaDo] Widget theme sync warning: $e');
+    }
   }
 
   /// 首屏渲染后再在后台异步初始化闹钟、桌面小组件与首次云端同步
@@ -225,6 +415,7 @@ class AppStore extends ChangeNotifier {
         todos: _todos,
         specialDays: _specialDays,
         dayRolloverHour: _syncConfig.dayRolloverHour,
+        holidayOverrides: _holidayOverrides,
         forceVerifySystemPending: true,
       );
       notifyListeners();
@@ -266,6 +457,7 @@ class AppStore extends ChangeNotifier {
       todos: _todos,
       specialDays: _specialDays,
       dayRolloverHour: _syncConfig.dayRolloverHour,
+      holidayOverrides: _holidayOverrides,
       forceVerifySystemPending: forceVerifySystemPending,
     );
     final t = today;
@@ -277,8 +469,12 @@ class AppStore extends ChangeNotifier {
       todos: _todos,
       specialDays: _specialDays,
       holidayOverrides: _holidayOverrides,
-      tokens: _tokens,
+      tokens: resolvedTokens(),
+      lightTokens: lightTokens,
+      darkTokens: darkTokens,
+      brightnessMode: _brightnessMode,
     );
+    _lastSyncedWidgetThemeSignature = _currentWidgetThemeSignature();
     notifyListeners();
   }
 
@@ -324,20 +520,71 @@ class AppStore extends ChangeNotifier {
     required String title,
     String notes = '',
     String? dueDate,
+    DailyRepeatType repeatType = DailyRepeatType.daily,
+    List<int> repeatWeekdays = const [],
+    int? repeatMonthDay,
     String? reminderTime,
     List<ReminderRule> reminders = const [],
   }) async {
     final now = _nextWriteTs(existing?.updatedAt);
-    final safeDueDate =
-        (dueDate != null && KedaDateUtils.isValidDateStr(dueDate))
-            ? dueDate
-            : (existing?.dueDate ?? today);
+    final normalizedWeekdays = repeatType == DailyRepeatType.weekly
+        ? ((repeatWeekdays.where((d) => d >= 1 && d <= 7).toSet().toList()
+              ..sort())
+            .isNotEmpty
+            ? (repeatWeekdays.where((d) => d >= 1 && d <= 7).toSet().toList()
+              ..sort())
+            : [KedaDateUtils.parseDateUtc(today).weekday])
+        : const <int>[];
+    final normalizedMonthDay = repeatType == DailyRepeatType.monthly
+        ? (repeatMonthDay ?? KedaDateUtils.parseDateUtc(today).day).clamp(1, 31)
+        : null;
+
+    String safeDueDate;
+    if (dueDate != null && KedaDateUtils.isValidDateStr(dueDate)) {
+      safeDueDate = dueDate;
+    } else if (existing == null) {
+      safeDueDate = DailyEngine.resolveInitialDueDate(
+        today,
+        repeatType: repeatType,
+        repeatWeekdays: normalizedWeekdays,
+        repeatMonthDay: normalizedMonthDay,
+        holidayOverrides: _holidayOverrides,
+      );
+    } else {
+      final ruleChanged = existing.repeatType != repeatType ||
+          !listEquals(existing.repeatWeekdays, normalizedWeekdays) ||
+          existing.repeatMonthDay != normalizedMonthDay;
+      if (ruleChanged && existing.dueDate.compareTo(today) >= 0) {
+        final doneToday = _completedTodayTaskIds.contains(existing.id);
+        safeDueDate = doneToday
+            ? DailyEngine.nextRepeatDate(
+                today,
+                repeatType: repeatType,
+                repeatWeekdays: normalizedWeekdays,
+                repeatMonthDay: normalizedMonthDay,
+                holidayOverrides: _holidayOverrides,
+              )
+            : DailyEngine.resolveInitialDueDate(
+                today,
+                repeatType: repeatType,
+                repeatWeekdays: normalizedWeekdays,
+                repeatMonthDay: normalizedMonthDay,
+                holidayOverrides: _holidayOverrides,
+              );
+      } else {
+        safeDueDate = existing.dueDate;
+      }
+    }
+
     final task = existing == null
         ? DailyTask(
             id: _uuid.v4(),
             title: title.trim(),
             notes: notes.trim(),
             dueDate: safeDueDate,
+            repeatType: repeatType,
+            repeatWeekdays: normalizedWeekdays,
+            repeatMonthDay: normalizedMonthDay,
             reminderTime: reminderTime,
             reminders: reminders,
             createdAt: now,
@@ -347,6 +594,9 @@ class AppStore extends ChangeNotifier {
             title: title.trim(),
             notes: notes.trim(),
             dueDate: safeDueDate,
+            repeatType: repeatType,
+            repeatWeekdays: normalizedWeekdays,
+            repeatMonthDay: () => normalizedMonthDay,
             reminderTime: () => reminderTime,
             reminders: reminders,
             updatedAt: now,
@@ -362,7 +612,11 @@ class AppStore extends ChangeNotifier {
     // 目标日志（含墓碑）的版本读取与递增完全在 completeDailyTaskTxn 同一 SQLite 事务内原子完成，
     // 消除与并发 commitSyncResult 之间的异步 TOCTOU 窗口。
     final realNow = DateTime.now().millisecondsSinceEpoch;
-    final result = DailyEngine.computeComplete(task, today);
+    final result = DailyEngine.computeComplete(
+      task,
+      today,
+      holidayOverrides: _holidayOverrides,
+    );
     final versionNow = _nextWriteTs(task.updatedAt);
     final updated = task.copyWith(
       dueDate: result.nextDueDate,
@@ -400,6 +654,7 @@ class AppStore extends ChangeNotifier {
       latestLogTargetDate: latestLog?.targetDate,
       latestLogCompletedBusinessDay: completedBusinessDay,
       requireLogMatch: true,
+      holidayOverrides: _holidayOverrides,
     );
     await db.uncompleteDailyTaskTxn(
       task.copyWith(dueDate: revert.restoredDueDate, updatedAt: now),
@@ -609,6 +864,8 @@ class AppStore extends ChangeNotifier {
       // 切换服务端时把本地存量数据标为待推送，确保新服务器能完整接收迁移数据
       await db.markAllDirty();
     }
+    _syncPausedByMismatch = false;
+    _syncMismatchMessage = null;
     _syncConfig = await _syncService.loadConfig();
     if (prevRollover != _syncConfig.dayRolloverHour) {
       await _reloadFromDb();
@@ -620,6 +877,8 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<SyncResult> fullResync() async {
+    _syncPausedByMismatch = false;
+    _syncMismatchMessage = null;
     await db.markAllDirty();
     await _syncService.resetSyncCursor();
     _syncConfig = await _syncService.loadConfig();
@@ -630,6 +889,13 @@ class AppStore extends ChangeNotifier {
     if (_isSyncing) {
       return const SyncResult(ok: false, message: '同步进行中');
     }
+    if (silent && _syncPausedByMismatch) {
+      return SyncResult(
+        ok: false,
+        message: _lastSyncMessage ?? '同步已暂停：服务端版本不匹配',
+        schemaMismatch: true,
+      );
+    }
     _isSyncing = true;
     if (!silent) notifyListeners();
     try {
@@ -637,6 +903,17 @@ class AppStore extends ChangeNotifier {
       final result = await _syncService.syncNow(db);
       _lastSyncMessage = result.message;
       _syncConfig = await _syncService.loadConfig();
+
+      if (result.schemaMismatch) {
+        _syncPausedByMismatch = true;
+        _syncMismatchMessage = result.message;
+        notifyListeners();
+        return result;
+      }
+      if (result.ok) {
+        _syncPausedByMismatch = false;
+        _syncMismatchMessage = null;
+      }
 
       // 只要有实际拉取入库（含分页中途失败但前页已提交）或跨天，就刷新本地状态、闹钟与小组件
       if (result.pulledCount > 0 || dayChanged) {

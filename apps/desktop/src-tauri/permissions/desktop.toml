@@ -1,0 +1,20 @@
+[[permission]]
+identifier = "main-workspace"
+description = "Main workspace data, lifecycle and reminder operations"
+commands.allow = ["read", "mutate", "settings", "configure", "synchronize", "desktop_action", "desktop_state", "sync_reminders","set_appearance","widget_options","widget_action","mcp_clients","mcp_preview","mcp_write","mcp_copy","mcp_diagnose"]
+
+[[permission]]
+identifier = "quick-create"
+description = "Read the logical rollover hour and theme and insert a new entry"
+commands.allow = ["quick_preferences", "quick_create"]
+
+
+[[permission]]
+identifier = "widget-only"
+description = "Widget data and completion actions"
+commands.allow = ["widget_read","widget_options","widget_action","widget_check"]
+
+[[permission]]
+identifier = "theme-read"
+description = "Apply saved appearance to the calling window"
+commands.allow = ["appearance"]

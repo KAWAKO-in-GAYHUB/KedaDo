@@ -3,6 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import {
   CalendarTypeSchema,
   DailyReminderRuleSchema,
+  DailyRepeatTypeSchema,
   DateStringSchema,
   LeapMonthPolicySchema,
   ReminderRuleSchema,
@@ -63,7 +64,7 @@ export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
 
   server.tool(
     'list_daily_tasks',
-    '列出所有每日 Todo 清单任务，并返回每个任务当前是逾期、今日待完成还是今日已完成状态。',
+    '列出所有每日清单任务，并返回每个任务当前是逾期、今日待完成、今日已完成还是未到下次重复日（upcoming）状态。',
     {
       includeArchived: z.boolean().optional().default(false),
       today: DateStringSchema.optional(),
@@ -76,12 +77,15 @@ export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
 
   server.tool(
     'create_daily_task',
-    '创建一条每日自动刷新的 Todo 任务。支持设置提醒时刻以及到点/提前分钟/提前小时提醒（不支持按天提前）。',
+    '创建一条每日清单任务，支持每日重复、工作日重复（自动避开法定调休）、每周自定义某几天、每月指定几号，以及提醒时刻和到点/提前分钟/提前小时提醒。',
     {
       title: z.string().min(1).max(200),
       notes: z.string().max(5000).optional(),
-      dueDate: DateStringSchema.optional().describe('起始待办日期，默认今天'),
-      reminderTime: TimeStringSchema.nullable().optional().describe('每日提醒时间 HH:mm'),
+      dueDate: DateStringSchema.optional().describe('起始待办日期，默认自动对齐到今天或下个重复日'),
+      repeatType: DailyRepeatTypeSchema.optional().describe('重复类型：daily/workday/weekly/monthly'),
+      repeatWeekdays: z.array(z.number().int().min(1).max(7)).optional().describe('weekly 模式下的重复星期（1=周一..7=周日）'),
+      repeatMonthDay: z.number().int().min(1).max(31).nullable().optional().describe('monthly 模式下的重复日（1-31）'),
+      reminderTime: TimeStringSchema.nullable().optional().describe('提醒时间 HH:mm'),
       reminders: z.array(DailyReminderRuleSchema).optional(),
       sortOrder: z.number().int().optional(),
     },
@@ -90,6 +94,9 @@ export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
         title: input.title,
         notes: input.notes ?? '',
         dueDate: input.dueDate,
+        repeatType: input.repeatType ?? 'daily',
+        repeatWeekdays: input.repeatWeekdays ?? [],
+        repeatMonthDay: input.repeatMonthDay ?? null,
         reminderTime: input.reminderTime ?? null,
         reminders: input.reminders ?? [],
         sortOrder: input.sortOrder ?? 0,
@@ -100,12 +107,15 @@ export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
 
   server.tool(
     'update_daily_task',
-    '修改已有的每日 Todo 任务（标题、备注、提醒时刻/规则、归档状态或排序）。',
+    '修改已有的每日清单任务（标题、备注、重复规则、提醒时刻/规则、归档状态或排序）。',
     {
       id: z.string().min(1),
       title: z.string().min(1).max(200).optional(),
       notes: z.string().max(5000).optional(),
       dueDate: DateStringSchema.optional(),
+      repeatType: DailyRepeatTypeSchema.optional(),
+      repeatWeekdays: z.array(z.number().int().min(1).max(7)).optional(),
+      repeatMonthDay: z.number().int().min(1).max(31).nullable().optional(),
       reminderTime: TimeStringSchema.nullable().optional(),
       reminders: z.array(DailyReminderRuleSchema).optional(),
       isArchived: z.boolean().optional(),
@@ -120,7 +130,7 @@ export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
 
   server.tool(
     'complete_daily_task',
-    '勾选完成一条每日 Todo。若处于逾期状态，勾选后会自动补记原日期日志并将任务刷新为今日待办；若为今日任务，勾选后推进到明日自动刷新。',
+    '勾选完成一条每日清单任务。若处于逾期状态，勾选后会自动补记原日期日志并根据重复规则刷新为今日待办或下个重复日；若为今日任务，勾选后推进到下个重复日自动刷新。',
     {
       id: z.string().min(1),
       today: DateStringSchema.optional(),

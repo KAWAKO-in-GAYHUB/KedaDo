@@ -305,9 +305,15 @@ export function createKedaDoApp(options: AppOptions): Hono {
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
-    const updated = await repo.updateDailyTask(c.req.param('id'), parsed.data);
-    if (!updated) return c.json({ error: 'Daily task not found' }, 404);
-    return c.json(updated);
+    try {
+      const updated = await repo.updateDailyTask(c.req.param('id'), parsed.data);
+      if (!updated) return c.json({ error: 'Daily task not found' }, 404);
+      return c.json(updated);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const status = message.startsWith('Conflict:') ? 409 : 400;
+      return c.json({ error: message }, status);
+    }
   });
 
   app.delete('/api/v1/daily-tasks/:id', async (c) => {

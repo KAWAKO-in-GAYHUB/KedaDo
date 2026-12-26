@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:cupertino_ui/cupertino_ui.dart' show GlobalCupertinoLocalizations;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
@@ -36,12 +37,15 @@ class KedaDoApp extends StatelessWidget {
         return MaterialApp(
           title: '刻答清单',
           debugShowCheckedModeBanner: false,
-          theme: store.tokens.toThemeData(),
+          theme: store.lightThemeData,
+          darkTheme: store.darkThemeData,
+          themeMode: store.themeMode,
           locale: const Locale('zh', 'CN'),
           supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
           ],
           home: KedaDoShell(store: store),
         );
@@ -62,13 +66,54 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   StreamSubscription<Uri?>? _widgetSub;
   Timer? _foregroundTimer;
+  bool _showingMismatchDialog = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.store.addListener(_onStoreChanged);
     _initWidgetLinks();
     _startForegroundTimer();
+    _onStoreChanged();
+  }
+
+  void _onStoreChanged() {
+    final msg = widget.store.syncMismatchMessage;
+    if (msg == null || _showingMismatchDialog || !mounted) return;
+    _showingMismatchDialog = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _showingMismatchDialog = false;
+        return;
+      }
+      try {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          builder: (ctx) => AlertDialog(
+            title: const Text('同步已暂停：服务端版本不匹配'),
+            content: Text(msg),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _tabIndex = 4);
+                },
+                child: const Text('前往设置'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('我知道了'),
+              ),
+            ],
+          ),
+        );
+      } finally {
+        widget.store.clearSyncMismatchAlert();
+        _showingMismatchDialog = false;
+      }
+    });
   }
 
   void _startForegroundTimer() {
@@ -131,9 +176,16 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangePlatformBrightness() {
+    super.didChangePlatformBrightness();
+    unawaited(widget.store.refreshSystemAppearance());
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _startForegroundTimer();
+      unawaited(widget.store.refreshSystemAppearance());
       unawaited(widget.store.verifyAlarmsOnResume());
       if (widget.store.syncConfig.isConfigured) {
         widget.store.syncNow(silent: true);
@@ -148,6 +200,7 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     _foregroundTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _widgetSub?.cancel();
@@ -157,7 +210,10 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DailyPage(store: widget.store),
+      DailyPage(
+        store: widget.store,
+        onNavigateTab: (i) => setState(() => _tabIndex = i),
+      ),
       TodosPage(store: widget.store),
       SpecialDaysPage(store: widget.store),
       CalendarPage(store: widget.store),

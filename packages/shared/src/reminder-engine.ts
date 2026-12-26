@@ -1,3 +1,5 @@
+import type { HolidayYearSchedule } from '@kedado/holiday-data';
+import { matchesDailyRepeatRule } from './daily-engine.js';
 import {
   addDays,
   formatUtcMsToLocalIso,
@@ -76,6 +78,7 @@ export function expandReminderEvents(params: {
   windowEndMs: number;
   tzOffsetMinutes?: number;
   horizonDays?: number;
+  holidayOverrides?: Record<number, HolidayYearSchedule>;
 }): ScheduledReminderEvent[] {
   const tz = params.tzOffsetMinutes ?? 480;
   const horizonDays = params.horizonDays ?? 30;
@@ -99,6 +102,12 @@ export function expandReminderEvents(params: {
     for (let i = 0; i <= horizonDays + extraDailyDays; i++) {
       const eventDate = addDays(startDay, i);
       if (eventDate > maxEventDate) break;
+      if (
+        eventDate !== task.dueDate &&
+        !matchesDailyRepeatRule(task, eventDate, params.holidayOverrides)
+      ) {
+        continue;
+      }
       for (const rule of task.reminders) {
         const triggerAtMs = computeRuleTriggerUtcMs(eventDate, task.reminderTime, rule, tz);
         pushIfInWindow({

@@ -30,6 +30,7 @@ class SyncResult {
     this.pushedCount = 0,
     this.pulledCount = 0,
     this.hasRemainingDirty = false,
+    this.schemaMismatch = false,
   });
 
   final bool ok;
@@ -37,6 +38,7 @@ class SyncResult {
   final int pushedCount;
   final int pulledCount;
   final bool hasRemainingDirty;
+  final bool schemaMismatch;
 
   bool get hasAnyChange => pushedCount > 0 || pulledCount > 0;
 }
@@ -45,6 +47,8 @@ class SyncService {
   SyncService() {
     LocalDb.configEpochReader = () => _globalConfigEpoch;
   }
+
+  static const int requiredSyncSchemaVersion = 4;
 
   static int _globalConfigEpoch = 0;
   static int get globalConfigEpoch => _globalConfigEpoch;
@@ -125,6 +129,27 @@ class SyncService {
     await prefs.setInt(_kConfigEpoch, nextEpoch);
     await prefs.setInt(_kLastSyncCursor, 0);
     await prefs.remove(_kLastHolidaySyncDay);
+  }
+
+  static String? _detectSchemaMismatch(
+    Map<String, dynamic> data,
+    Map<String, dynamic> changes,
+  ) {
+    final schemaVer = (data['schemaVersion'] as num?)?.toInt() ?? 0;
+    if (schemaVer < requiredSyncSchemaVersion) {
+      return '检测到服务端版本过旧（schemaVersion=$schemaVer，当前客户端要求 >= $requiredSyncSchemaVersion），已停止同步以保护本地数据。请先升级同步服务端后再试。';
+    }
+    final dailyTasks =
+        (changes['dailyTasks'] as List<dynamic>?) ?? const <dynamic>[];
+    for (final raw in dailyTasks) {
+      if (raw is! Map) continue;
+      if (!raw.containsKey('repeatType') ||
+          !raw.containsKey('repeatWeekdays') ||
+          !raw.containsKey('repeatMonthDay')) {
+        return '检测到服务端返回的每日清单缺少自定义重复规则字段，与当前客户端不匹配，已停止同步以保护本地数据。请先升级同步服务端后再试。';
+      }
+    }
+    return null;
   }
 
   Future<bool> _isSameEpoch(int startEpoch, int startMemEpoch, String startUrl) async {
@@ -266,6 +291,17 @@ class SyncService {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final nextCursor = (data['cursor'] as num?)?.toInt() ?? cursor;
         final changes = Map<String, dynamic>.from(data['changes'] as Map);
+        final mismatchReason = _detectSchemaMismatch(data, changes);
+        if (mismatchReason != null) {
+          return SyncResult(
+            ok: false,
+            message: mismatchReason,
+            pushedCount: totalPushed,
+            pulledCount: totalPulled,
+            hasRemainingDirty: true,
+            schemaMismatch: true,
+          );
+        }
 
         final appliedRemote = await db.commitSyncResult(
           sentRevs: dirtyBatch.sentRevs,

@@ -29,6 +29,9 @@ export const INIT_SCHEMA_STATEMENTS: string[] = [
     title TEXT NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
     due_date TEXT NOT NULL,
+    repeat_type TEXT NOT NULL DEFAULT 'daily',
+    repeat_weekdays_json TEXT NOT NULL DEFAULT '[]',
+    repeat_month_day INTEGER,
     reminder_time TEXT,
     reminders_json TEXT NOT NULL DEFAULT '[]',
     is_archived INTEGER NOT NULL DEFAULT 0,
@@ -268,11 +271,22 @@ export async function ensureSchema(db: DbAdapter): Promise<void> {
   for (const stmt of INIT_SCHEMA_STATEMENTS) {
     await db.run(stmt);
   }
-  // 兼容旧版数据库平滑升级：补齐 sync_seq 列与索引，并幂等补齐所有 sync_seq = 0 的历史记录
+  // 兼容旧版数据库平滑升级：补齐 sync_seq 列与索引，以及 daily_tasks 重复规则列
   for (const table of SYNC_TABLES) {
     const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
     if (!cols.some((c) => c.name === 'sync_seq')) {
       await db.run(`ALTER TABLE ${table} ADD COLUMN sync_seq INTEGER NOT NULL DEFAULT 0`);
+    }
+    if (table === 'daily_tasks') {
+      if (!cols.some((c) => c.name === 'repeat_type')) {
+        await db.run(`ALTER TABLE daily_tasks ADD COLUMN repeat_type TEXT NOT NULL DEFAULT 'daily'`);
+      }
+      if (!cols.some((c) => c.name === 'repeat_weekdays_json')) {
+        await db.run(`ALTER TABLE daily_tasks ADD COLUMN repeat_weekdays_json TEXT NOT NULL DEFAULT '[]'`);
+      }
+      if (!cols.some((c) => c.name === 'repeat_month_day')) {
+        await db.run(`ALTER TABLE daily_tasks ADD COLUMN repeat_month_day INTEGER`);
+      }
     }
     await db.run(
       `CREATE INDEX IF NOT EXISTS idx_${table}_sync_seq ON ${table}(sync_seq)`,

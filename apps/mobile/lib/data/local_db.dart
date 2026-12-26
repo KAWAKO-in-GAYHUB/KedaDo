@@ -23,7 +23,7 @@ class LocalDb {
   LocalDb._(this._db);
 
   final Database _db;
-  static const int _schemaVersion = 3;
+  static const int _schemaVersion = 4;
 
   /// 由 SyncService 注入配置代数读取器，确保事务提交瞬间若已切换服务器则立即放弃写入（避免循环依赖）
   static int Function() configEpochReader = () => 0;
@@ -53,6 +53,9 @@ class LocalDb {
         if (oldVersion < 3) {
           await _sanitizeLegacyData(db);
         }
+        if (oldVersion < 4) {
+          await _upgradeToV4(db);
+        }
       },
     );
     return LocalDb._(db);
@@ -65,6 +68,9 @@ class LocalDb {
         title TEXT NOT NULL,
         notes TEXT NOT NULL DEFAULT '',
         due_date TEXT NOT NULL,
+        repeat_type TEXT NOT NULL DEFAULT 'daily',
+        repeat_weekdays_json TEXT NOT NULL DEFAULT '[]',
+        repeat_month_day INTEGER,
         reminder_time TEXT,
         reminders_json TEXT NOT NULL DEFAULT '[]',
         is_archived INTEGER NOT NULL DEFAULT 0,
@@ -208,6 +214,26 @@ class LocalDb {
         notif_id INTEGER NOT NULL UNIQUE
       )
     ''');
+  }
+
+  static Future<void> _upgradeToV4(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(daily_tasks)');
+    final names = info.map((r) => r['name'] as String).toSet();
+    if (!names.contains('repeat_type')) {
+      await db.execute(
+        "ALTER TABLE daily_tasks ADD COLUMN repeat_type TEXT NOT NULL DEFAULT 'daily'",
+      );
+    }
+    if (!names.contains('repeat_weekdays_json')) {
+      await db.execute(
+        "ALTER TABLE daily_tasks ADD COLUMN repeat_weekdays_json TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
+    if (!names.contains('repeat_month_day')) {
+      await db.execute(
+        'ALTER TABLE daily_tasks ADD COLUMN repeat_month_day INTEGER',
+      );
+    }
   }
 
   /// v3 升级清洗：覆盖从 v1 或旧版 v2 升上来的全部历史脏日期（daily_tasks / todos / daily_task_logs / special_days）与旧 UUID 日志 ID
@@ -875,10 +901,20 @@ class LocalDb {
 
       // Step 2: 合并 dailyTasks
       for (final raw in ((serverChanges['dailyTasks'] as List<dynamic>?) ?? const [])) {
-        final item = DailyTask.fromSyncJson(Map<String, dynamic>.from(raw as Map));
+        final rawMap = Map<String, dynamic>.from(raw as Map);
+        final remoteHasRepeatFields = rawMap.containsKey('repeatType');
+        final item = DailyTask.fromSyncJson(rawMap);
         final cur = await txn.query(
           'daily_tasks',
-          columns: ['updated_at', 'deleted_at', 'is_dirty', 'local_rev'],
+          columns: [
+            'updated_at',
+            'deleted_at',
+            'is_dirty',
+            'local_rev',
+            'repeat_type',
+            'repeat_weekdays_json',
+            'repeat_month_day',
+          ],
           where: 'id = ?',
           whereArgs: [item.id],
           limit: 1,
@@ -913,10 +949,16 @@ class LocalDb {
             remoteDeletedAt: item.deletedAt,
           );
           if (win) {
+            final effectiveRow = Map<String, Object?>.from(item.toDbRow());
+            if (!remoteHasRepeatFields) {
+              effectiveRow['repeat_type'] = row['repeat_type'];
+              effectiveRow['repeat_weekdays_json'] = row['repeat_weekdays_json'];
+              effectiveRow['repeat_month_day'] = row['repeat_month_day'];
+            }
             await txn.insert(
               'daily_tasks',
               {
-                ...item.toDbRow(),
+                ...effectiveRow,
                 'is_dirty': 0,
                 'local_rev': (row['local_rev'] as int?) ?? 0,
               },

@@ -107,6 +107,7 @@ class NotificationService {
     required List<TodoItem> todos,
     required List<SpecialDay> specialDays,
     required int dayRolloverHour,
+    Map<int, HolidayYearSchedule>? holidayOverrides,
     bool forceVerifySystemPending = false,
   }) async {
     if (!(Platform.isAndroid || Platform.isIOS)) return 0;
@@ -134,6 +135,7 @@ class NotificationService {
       now: now,
       horizonDays: 30,
       dayRolloverHour: dayRolloverHour,
+      holidayOverrides: holidayOverrides,
     );
 
     final capped = events.take(120).toList();

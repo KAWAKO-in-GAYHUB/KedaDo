@@ -1,0 +1,11 @@
+{
+  "identifier": "theme",
+  "windows": [
+    "main",
+    "quick-add",
+    "widget"
+  ],
+  "permissions": [
+    "theme-read"
+  ]
+}

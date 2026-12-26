@@ -6,13 +6,15 @@
   "description": "刻答清单 (KedaDo) - 跨平台每日待办、纪念日生日与 AI Agent (MCP) 联动系统",
   "workspaces": [
     "packages/*",
-    "apps/server"
+    "apps/server",
+    "apps/desktop"
   ],
   "scripts": {
     "dev:server": "npm --workspace=@kedado/server run dev",
     "build": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/server run build && npm --workspace=@kedado/mcp-stdio-bridge run build",
     "test": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/mcp-stdio-bridge run build && vitest run",
-    "typecheck": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/server run typecheck && npm --workspace=@kedado/mcp-stdio-bridge run typecheck"
+    "typecheck": "npm --workspace=@kedado/holiday-data run build && npm --workspace=@kedado/shared run build && npm --workspace=@kedado/server run typecheck && npm --workspace=@kedado/mcp-stdio-bridge run typecheck",
+    "dev:desktop": "npm -w @kedado/desktop run tauri dev"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
