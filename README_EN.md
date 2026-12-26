@@ -6,11 +6,15 @@ Self-hosted, AI-native Todo & Calendar (TickTick alternative) with daily rollove
 
 ## Core Features
 
-- **Daily Todo List (TickTick-style overdue rollover)**: Refreshes automatically every day. Unfinished items from previous days appear as a single overdue task the next day—checking it off records a completion log and immediately refreshes today's task; once completed for today, it waits for tomorrow's refresh.
+- **Daily Todo List (TickTick-style overdue rollover & custom repeat)**: Supports **4 repeat rules**—daily (default), workdays (automatically skipping Mainland China statutory holidays while including adjusted working weekends), custom days of the week, and specific days of the month. Unfinished items from previous days surface as a single overdue task the next day; checking it off logs completion and immediately refreshes today's or the next scheduled occurrence.
 - **Non-Daily Tasks & Reminders**: Supports due dates/times, all-day tasks, priorities, tags, and multi-stage advance reminders (on time, X minutes/hours/days in advance).
 - **Anniversaries & Birthdays**: Supports both Gregorian and Lunar calendars (including leap-month policies and automatic 29/30-day month handling). Birthdays support countdowns; anniversaries can enable **both** countdowns (e.g., "10 days until our 2nd anniversary") and count-ups (e.g., "100 days together" + recurring/custom milestones) with independently configurable reminders.
-- **Native AI Agent Integration**: Out-of-the-box standard **MCP Streamable HTTP** (`/mcp`), local **stdio MCP bridge** (`@kedado/mcp-stdio-bridge`), and **OpenAPI 3.1** (`/api/v1/openapi.json`), compatible with mainstream agents such as Antigravity, Codex, Hermes, and DeepSeek Harness.
+- **Native AI Agent Integration**: Out-of-the-box standard **MCP Streamable HTTP** (`/mcp`), local **stdio MCP bridge** (`@kedado/mcp-stdio-bridge`), and **OpenAPI 3.1** (`/api/v1/openapi.json`), compatible with mainstream agents such as Antigravity, Codex, Hermes, and DeepSeek Harness. The desktop app also includes a built-in **AI / MCP Center** for template copying, connectivity diagnostics, and one-click previewed config writing for local clients.
 - **Month-View Calendar Engine**: Generates 42-cell monthly calendar snapshots including Mainland China statutory holiday "Off / Work" (休/班) badges, domestic and international holidays, Lunar dates, 24 solar terms, and all non-daily reminders for each day.
+- **Android & Windows Desktop Apps (Offline-First & Multi-Theme)**:
+  - **Android Client (Flutter)**: Offline-first local SQLite with two-way cloud sync, exact-alarm multi-stage reminder scheduling, and a 4×4 month-view home-screen calendar widget.
+  - **Windows Desktop Client (Tauri 2 + React)**: Offline-first local SQLite with two-way cloud sync, silent tray autostart, global hotkey quick-add popup, floating desktop widget (Today / Month views), and Windows Mica / Acrylic window materials.
+  - **Appearance & Updates**: Both clients support Light / Dark / System modes, **3 built-in visual themes** (Minimalist, Material You dynamic color, Soft Journal), interactive onboarding tutorials, and automatic GitHub Releases update checks.
 - **Dual-Mode Lightweight Deployment**: Defaults to self-hosted **Docker + SQLite (WAL)**, while retaining **Cloudflare Workers + D1** deployment configuration in the same repository.
 
 ## Quick Start
@@ -62,6 +66,8 @@ npm install
 npm run build
 npm test
 KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
+# Start Tauri desktop dev mode (requires Rust toolchain)
+npm run dev:desktop
 ```
 
 ## AI Agent Integration Examples
@@ -105,10 +111,11 @@ KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
 
 ## Roadmap
 
-- [x] **Phase 1**: Open-source monorepo, SQLite/D1 dual adapters, daily overdue state machine, Lunar & countdown/count-up engine, Chinese statutory holiday adjustment data, REST sync API, standard MCP Server & stdio bridge
-- [x] **Phase 2**: Flutter Android client (minimalist light theme + extensible Theme Tokens + offline-first local SQLite & two-way cloud sync)
+- [x] **Phase 1**: Open-source monorepo, SQLite/D1 dual adapters, daily overdue state machine & custom repeat rules (daily / statutory workdays / weekly / monthly), Lunar & countdown/count-up engine, Chinese statutory holiday adjustment data, REST sync API, standard MCP Server & stdio bridge
+- [x] **Phase 2**: Flutter Android client (offline-first local SQLite & two-way cloud sync, extensible Theme Tokens, onboarding tutorial & update checks)
 - [x] **Phase 3**: Android exact-alarm multi-stage reminder scheduling + 4×4 month-view home-screen calendar widget (Off/Work badges, domestic/international holidays, Lunar dates, solar terms, non-daily reminders)
-- [ ] **Phase 4**: Dark mode, multiple themes (Material You / soft journal style, etc.), Windows/macOS desktop & iOS support
+- [x] **Phase 4**: Dark mode & multi-style themes (Minimalist / Material You dynamic color / Soft Journal) + Tauri 2 Windows desktop client (tray autostart, global quick-add hotkey, floating desktop widget, Mica/Acrylic materials, built-in MCP center & auto update checks)
+- [ ] **Phase 5**: macOS / Linux desktop packaging & iOS client support
 
 ## License
 

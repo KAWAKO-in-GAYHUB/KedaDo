@@ -6,11 +6,15 @@
 
 ## 核心特性
 
-- **每日 Todo 清单（滴答清单风格逾期流转）**：每天自动刷新；前一日未完成在次日以单条逾期呈现，勾选后自动补记日志并立刻刷新为今日待办；今日勾完后自动等待明日刷新。
+- **每日 Todo 清单（滴答清单风格逾期流转 + 自定义重复）**：支持 **每日、工作日（自动避开法定节假日并含调休补班）、每周指定星期、每月指定日期** 4 种重复规则；前一日未完成在次日以单条逾期呈现，勾选后自动补记日志并立刻刷新为今日或下个重复日；今日勾完后自动等待下次刷新。
 - **非每日待办提醒**：支持截止日期/时刻、全天任务、优先级、标签以及多级提前提醒（到点、提前 xx 分钟、提前 xx 小时、提前 xx 天）。
 - **纪念日 & 生日**：支持公历与农历（含闰月策略与大小月自动适配）；生日支持倒数日；纪念日支持**同时开启**倒数日（如「还有 10 天是恋爱 2 周年」）与累计日（如「已经在一起 100 天」+ 周期/自定义里程碑），两者提醒独立配置。
-- **AI Agent 原生接入**：开箱提供标准 **MCP Streamable HTTP** (`/mcp`)、本地 **stdio MCP 桥接器** (`@kedado/mcp-stdio-bridge`) 与 **OpenAPI 3.1** (`/api/v1/openapi.json`)，兼容 Antigravity、Codex、Hermes、DeepSeek Harness 等主流 Agent。
+- **AI Agent 原生接入**：开箱提供标准 **MCP Streamable HTTP** (`/mcp`)、本地 **stdio MCP 桥接器** (`@kedado/mcp-stdio-bridge`) 与 **OpenAPI 3.1** (`/api/v1/openapi.json`)，兼容 Antigravity、Codex、Hermes、DeepSeek Harness 等主流 Agent；桌面端内置 **AI / MCP 联动中心**，支持配置模板复制、连通性诊断与本机客户端一键预览写入。
 - **月视图日历引擎**：生成 42 格月历快照，包含中国大陆法定节假日「休/班」调休角标、国内外常用节日、农历、二十四节气，以及当日非每日清单以外的所有提醒。
+- **Android + Windows 桌面端（离线优先 & 多主题）**：
+  - **Android 客户端（Flutter）**：本地 SQLite 离线优先与云端双向同步、精确闹钟多级提醒调度、4×4 月视图桌面日历小组件；
+  - **Windows 桌面端（Tauri 2 + React）**：本地 SQLite 离线优先与云端双向同步、开机静默启动到托盘、全局快捷键唤起快速录入小窗、桌面悬浮微件（今日清单 / 月历双视图）、Windows 云母（Mica）/ 亚克力（Acrylic）窗口材质；
+  - **外观与体验**：双端均支持浅色 / 深色 / 跟随系统，内置 **3 套视觉风格**（极简高效、Material You 动态取色、柔和手账风），并提供新手教程与 GitHub Releases 自动版本更新检测。
 - **双模式轻量化部署**：默认自托管 **Docker + SQLite (WAL)**，同仓库保留 **Cloudflare Workers + D1** 部署配置。
 
 ## 快速开始
@@ -62,6 +66,8 @@ npm install
 npm run build
 npm test
 KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
+# 启动 Tauri 桌面端开发模式（需提前安装 Rust 工具链）
+npm run dev:desktop
 ```
 
 ## AI Agent 接入配置示例
@@ -105,10 +111,11 @@ KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
 
 ## 路线图
 
-- [x] **Phase 1**：开源 Monorepo、SQLite/D1 双适配器、每日逾期状态机、农历/倒数+累计日引擎、中国法定节假日调休数据、REST 同步接口、标准 MCP Server 与 stdio 桥接
-- [x] **Phase 2**：Flutter Android 客户端（极简高效浅色风 + 可扩展 Theme Tokens + 本地 SQLite 离线优先与云端双向同步）
+- [x] **Phase 1**：开源 Monorepo、SQLite/D1 双适配器、每日逾期状态机与自定义重复规则（每日 / 法定工作日 / 每周 / 每月）、农历/倒数+累计日引擎、中国法定节假日调休数据、REST 同步接口、标准 MCP Server 与 stdio 桥接
+- [x] **Phase 2**：Flutter Android 客户端（离线优先本地 SQLite 与云端双向同步、可扩展 Theme Tokens、新手引导与版本更新检测）
 - [x] **Phase 3**：Android 精确闹钟多级提醒调度 + 4×4 月视图桌面日历小组件（休/班调休、国内外节日、农历、节气、非每日提醒）
-- [ ] **Phase 4**：深色模式、多风格皮肤（Material You / 柔和手账风等）、Windows/macOS 桌面端与 iOS 适配
+- [x] **Phase 4**：深色模式与多风格皮肤（极简高效 / Material You 动态取色 / 柔和手账风）+ Tauri 2 Windows 桌面端（托盘自启、全局快捷录入、桌面悬浮微件、Mica/Acrylic 材质、内置 MCP 配置中心与自动更新检测）
+- [ ] **Phase 5**：macOS / Linux 桌面端打包适配与 iOS 客户端支持
 
 ## 许可证
 
