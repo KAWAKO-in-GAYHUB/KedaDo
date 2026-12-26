@@ -1,5 +1,5 @@
 import { calendarPart, mergeHolidays, milestones } from "./model";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   nextDailyRepeatDate,
   resolveInitialDailyDueDate,
@@ -76,7 +76,11 @@ function Rules({
                 }
               />
             )}
-            <button onClick={() => change(rules.filter((_, j) => j !== i))}>
+            <button
+              type="button"
+              aria-label="删除提醒规则"
+              onClick={() => change(rules.filter((_, j) => j !== i))}
+            >
               ×
             </button>
           </div>
@@ -102,18 +106,27 @@ export function Editor({
   today,
   holidays,
   completedToday = false,
+  onDirtyChange,
+  onDiscard,
 }: {
   item: Item;
-  save: (v: Item) => void;
+  save: (v: Item, base: Item) => void | Promise<void>;
   action: (a: string) => void;
   close: () => void;
   status: string;
   today?: string;
   holidays?: Record<number, HolidayYearSchedule>;
   completedToday?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  onDiscard?: () => void;
 }) {
+  const baseRef = useRef(item);
   const [draft, set] = useState(item);
+  const [dirty, setDirty] = useState(false);
   const [confirm, ask] = useState(false);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
   const [cachedWeekdays, setCachedWeekdays] = useState<number[]>(() =>
     "isArchived" in item && item.repeatWeekdays.length > 0
       ? item.repeatWeekdays
@@ -124,10 +137,27 @@ export function Editor({
       ? item.repeatMonthDay
       : Number(((today || ("dueDate" in item && item.dueDate) || "2026-01-01")).slice(8, 10)),
   );
+  const saving = status === "保存中";
   const patch = (p: Partial<Item>) => {
     const next = { ...draft, ...p } as Item;
     set(next);
-    save(next);
+    if (!dirty) {
+      setDirty(true);
+      onDirtyChange?.(true);
+    }
+  };
+  const resetDraft = () => {
+    if (onDiscard) {
+      onDiscard();
+      return;
+    }
+    set(item);
+    setDirty(false);
+    onDirtyChange?.(false);
+  };
+  const submitSave = () => {
+    if (saving) return;
+    void save(draft, baseRef.current);
   };
   function flag(label: string, k: keyof typeof draft | string) {
     const checked = Boolean(Reflect.get(draft, k));
@@ -146,8 +176,25 @@ export function Editor({
     <>
       <div className="line">
         <b>条目详情</b>
-        <small>{status}</small>
-        <button onClick={close}>×</button>
+        <small>{saving ? "保存中" : dirty ? "未保存" : status}</small>
+        <button type="button" aria-label="关闭详情面板" onClick={close}>
+          ×
+        </button>
+      </div>
+      <div className="line editor-save-bar">
+        <button
+          type="button"
+          className="primary"
+          disabled={saving || (!dirty && status !== "未保存")}
+          onClick={submitSave}
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
+        {(dirty || status === "未保存") && (
+          <button type="button" disabled={saving} onClick={resetDraft}>
+            放弃修改
+          </button>
+        )}
       </div>
       <label>
         标题

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../data/app_store.dart';
+import '../../data/update_service.dart';
 import '../../platform/notification_service.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -18,6 +19,10 @@ class _SettingsPageState extends State<SettingsPage> {
   late int _rolloverHour;
   String? _testStatus;
   bool _testing = false;
+  bool _checkingUpdate = false;
+  String _appVersion = UpdateService.currentVersion;
+  UpdateInfo? _updateInfo;
+  String? _updateError;
 
   @override
   void initState() {
@@ -25,6 +30,11 @@ class _SettingsPageState extends State<SettingsPage> {
     _urlCtrl = TextEditingController(text: widget.store.syncConfig.serverUrl);
     _keyCtrl = TextEditingController(text: widget.store.syncConfig.apiKey);
     _rolloverHour = widget.store.syncConfig.dayRolloverHour;
+    UpdateService.loadCurrentVersion().then((v) {
+      if (mounted && v != _appVersion) {
+        setState(() => _appVersion = v);
+      }
+    });
   }
 
   @override
@@ -341,6 +351,188 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 if (style != AppThemeStyle.values.last)
                   const SizedBox(height: 8),
+              ],
+            ],
+          ),
+          const SizedBox(height: 14),
+          _SettingsCard(
+            title: '版本与更新',
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '当前版本：v$_appVersion',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '刻答清单（KedaDo）移动版',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _checkingUpdate
+                        ? null
+                        : () async {
+                            setState(() {
+                              _checkingUpdate = true;
+                              _updateError = null;
+                              _updateInfo = null;
+                            });
+                            try {
+                              final info = await UpdateService.checkForUpdate(
+                                currentVersionOverride: _appVersion,
+                              );
+                              if (!mounted) return;
+                              setState(() => _updateInfo = info);
+                            } catch (e) {
+                              if (!mounted) return;
+                              final msg = e
+                                  .toString()
+                                  .replaceFirst(RegExp(r'^Exception:\s*'), '');
+                              setState(
+                                () => _updateError = '检查更新失败：$msg',
+                              );
+                            } finally {
+                              if (mounted) {
+                                setState(() => _checkingUpdate = false);
+                              }
+                            }
+                          },
+                    child: Text(_checkingUpdate ? '检查中…' : '检查更新'),
+                  ),
+                ],
+              ),
+              if (_updateError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _updateError!,
+                  style: TextStyle(fontSize: 12.5, color: tokens.overdueRed),
+                ),
+              ],
+              if (_updateInfo != null) ...[
+                const SizedBox(height: 10),
+                if (_updateInfo!.hasUpdate &&
+                    _updateInfo!.latestVersion != null) ...[
+                  Text(
+                    '发现新版本：v${_updateInfo!.latestVersion}（当前 v${_updateInfo!.currentVersion}）',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.accent,
+                    ),
+                  ),
+                  if (_updateInfo!.notes.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: tokens.surfaceSubtleBg,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: SingleChildScrollView(
+                        child: Text(
+                          _updateInfo!.notes,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () async {
+                          final ok = await UpdateService.openReleaseUrl(
+                            _updateInfo!.releaseUrl,
+                          );
+                          if (!ok && context.mounted) {
+                            await Clipboard.setData(
+                              ClipboardData(text: _updateInfo!.releaseUrl),
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                        label: const Text('前往 GitHub 下载'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: _updateInfo!.releaseUrl),
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('已复制 GitHub 下载链接')),
+                          );
+                        },
+                        child: const Text('复制链接'),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        _updateInfo!.status == 'no_release'
+                            ? '当前已是最新版本（GitHub 暂未发布正式版本包）'
+                            : '当前已是最新版本（v${_updateInfo!.currentVersion}）',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final ok = await UpdateService.openReleaseUrl(
+                            _updateInfo!.releaseUrl,
+                          );
+                          if (!ok && context.mounted) {
+                            await Clipboard.setData(
+                              ClipboardData(text: _updateInfo!.releaseUrl),
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('已复制 GitHub 仓库链接'),
+                              ),
+                            );
+                          }
+                        },
+                        child: const Text('查看 GitHub'),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),

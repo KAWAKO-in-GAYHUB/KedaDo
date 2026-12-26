@@ -53,14 +53,24 @@ export class ActionQueue {
 
 export class SyncGate {
   private running = false;
+  private queued: Action | undefined;
   async start(work: Action, setBusy: (busy: boolean) => void) {
-    if (this.running) return;
+    if (this.running) {
+      this.queued = work;
+      return;
+    }
     this.running = true;
     setBusy(true);
     try {
-      await work();
+      let current: Action | undefined = work;
+      while (current) {
+        this.queued = undefined;
+        await current();
+        current = this.queued;
+      }
     } finally {
       this.running = false;
+      this.queued = undefined;
       setBusy(false);
     }
   }

@@ -8,6 +8,7 @@ use tauri::{Manager, WindowEvent};
 mod appearance;
 mod mcp;
 mod sync;
+mod update;
 mod widget;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -170,7 +171,10 @@ fn main() -> anyhow::Result<()> {
             widget::widget_read,
             widget::widget_check,
             appearance::appearance,
-            appearance::set_appearance
+            appearance::set_appearance,
+            update::app_version,
+            update::check_update,
+            update::open_release_url
         ])
         .run(tauri::generate_context!())?;
     Ok(())

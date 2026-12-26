@@ -31,8 +31,6 @@ docker compose up -d --build
 bash /path/to/KedaDo/update.sh
 ```
 
-> **1Panel 用户提示**：直接打开 1Panel「终端」执行 `bash /opt/1panel/apps/kedado/update.sh` 即可；也可以在 1Panel「计划任务」中新建一条「Shell 脚本」任务填入该命令，后续更新在网页上点一次「执行」即可完成（请勿仅使用编排页的「重启」，因为重启不会重新构建本地镜像）。
-
 验证服务：
 
 ```bash

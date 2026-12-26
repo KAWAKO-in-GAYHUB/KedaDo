@@ -12,6 +12,7 @@ import 'package:kedado_mobile/core/utils/date_utils.dart';
 import 'package:kedado_mobile/data/app_store.dart';
 import 'package:kedado_mobile/data/local_db.dart';
 import 'package:kedado_mobile/data/sync_service.dart';
+import 'package:kedado_mobile/data/update_service.dart';
 import 'package:kedado_mobile/features/daily/daily_page.dart';
 import 'package:kedado_mobile/features/settings/settings_page.dart';
 import 'package:kedado_mobile/main.dart';
@@ -1882,6 +1883,79 @@ void main() {
           await db.close();
           await server.close(force: true);
           HttpOverrides.global = prevOverrides;
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    test('UpdateService semver comparison and GitHub URL allowlist', () {
+      expect(UpdateService.isNewerVersion('0.2.0', '0.1.0'), isTrue);
+      expect(UpdateService.isNewerVersion('v1.0.0', '0.9.9'), isTrue);
+      expect(UpdateService.isNewerVersion('0.1.1', '0.1.0'), isTrue);
+      expect(UpdateService.isNewerVersion('0.1.0.1', '0.1.0'), isTrue);
+      expect(UpdateService.isNewerVersion('1.0.0', '1.0.0-rc.1'), isTrue);
+      expect(UpdateService.isNewerVersion('1.0.0-beta.2', '1.0.0-beta.1'), isTrue);
+      expect(UpdateService.isNewerVersion('1.0.0-rc.1', '1.0.0'), isFalse);
+      expect(UpdateService.isNewerVersion('vv1.0.0', '0.1.0'), isFalse);
+      expect(UpdateService.isNewerVersion('0.1.0', '0.1.0'), isFalse);
+      expect(UpdateService.isNewerVersion('0.0.9', '0.1.0'), isFalse);
+      expect(
+        UpdateService.isAllowedReleaseUrl(
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0',
+        ),
+        isTrue,
+      );
+      expect(
+        UpdateService.isAllowedReleaseUrl(
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/../../evil/repo',
+        ),
+        isFalse,
+      );
+      expect(
+        UpdateService.isAllowedReleaseUrl('https://evil.example/app.apk'),
+        isFalse,
+      );
+    });
+
+    testWidgets('SettingsPage shows app version and 检查更新 button', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_ver_');
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(db: db, dynamicSeedLoader: () async => null);
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: store.lightThemeData,
+            home: SettingsPage(store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.text('检查更新'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('版本与更新'), findsOneWidget);
+        expect(
+          find.text('当前版本：v${UpdateService.currentVersion}'),
+          findsOneWidget,
+        );
+        expect(find.text('检查更新'), findsOneWidget);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
           if (tmpDir.existsSync()) {
             tmpDir.deleteSync(recursive: true);
           }

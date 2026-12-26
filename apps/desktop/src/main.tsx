@@ -56,10 +56,12 @@ const kinds: Kind[] = ["dailyTasks", "todos", "specialDays"];
 const labels = ["每日任务", "待办", "纪念日 / 生日"];
 function Config({
   data,
+  busy,
   run,
   sync,
 }: {
   data: Data;
+  busy: boolean;
   run: (
     cmd: string,
     args: Record<string, unknown>,
@@ -135,7 +137,7 @@ function Config({
         保存同步配置
       </button>
       <button
-        disabled={!data.url || url !== data.url || !!key}
+        disabled={busy || !data.url || url !== data.url || !!key}
         onClick={() => sync(true)}
       >
         测试已保存连接
@@ -143,6 +145,89 @@ function Config({
     </section>
   );
 }
+interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  notes: string;
+  status: string;
+}
+
+function UpdateSection({
+  version,
+  onError,
+}: {
+  version: string;
+  onError: (msg: string) => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [info, setInfo] = useState<UpdateCheckResult | null>(null);
+
+  async function check() {
+    setChecking(true);
+    setInfo(null);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_update");
+      setInfo(res);
+    } catch (e) {
+      onError("检查更新失败：" + String(e));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function openUrl(url: string) {
+    invoke("open_release_url", { url }).catch((e) => onError(String(e)));
+  }
+
+  return (
+    <section>
+      <h3>版本与更新</h3>
+      <div className="line update-row">
+        <b>当前版本：v{version}</b>
+        <button type="button" disabled={checking} onClick={check}>
+          {checking ? "检查中…" : "检查更新"}
+        </button>
+      </div>
+      {info && (
+        <div className="repeat-block" role="status" aria-live="polite">
+          {info.hasUpdate && info.latestVersion ? (
+            <>
+              <small>
+                发现新版本：v{info.latestVersion}（当前 v{info.currentVersion}）
+              </small>
+              {info.notes && <div className="update-notes">{info.notes}</div>}
+              <button
+                type="button"
+                className="primary"
+                onClick={() => openUrl(info.releaseUrl)}
+              >
+                前往 GitHub 下载新版
+              </button>
+            </>
+          ) : (
+            <div className="line update-row">
+              <small>
+                {info.status === "no_release"
+                  ? "当前已是最新版本（GitHub 暂未发布正式版本包）"
+                  : `当前已是最新版本（v${info.currentVersion}）`}
+              </small>
+              <button
+                type="button"
+                className="link"
+                onClick={() => openUrl(info.releaseUrl)}
+              >
+                前往 GitHub 仓库
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function App() {
   const appearance = useAppearance();
   function appearanceChange(skin: string, material: string) {
@@ -162,7 +247,10 @@ function App() {
     [clock, setClock] = useState(Date.now()),
     [busy, setBusy] = useState(false),
     [tutorialOpen, setTutorialOpen] = useState(false),
-    [syncMismatch, setSyncMismatch] = useState("");
+    [syncMismatch, setSyncMismatch] = useState(""),
+    [editorDirty, setEditorDirty] = useState(false),
+    [lastAutoSyncError, setLastAutoSyncError] = useState(""),
+    [version, setVersion] = useState("0.1.0");
   const toastRow = useRef<HTMLDivElement>(null);
   const [locate, setLocate] = useState(0);
   useEffect(() => {
@@ -171,18 +259,48 @@ function App() {
   const [syncVersion, setSyncVersion] = useState(0);
   const current = useRef<Data | undefined>(undefined);
   const pending = useRef<Draft | undefined>(undefined);
-  const timer = useRef<number>(0),
+  const selectedRef = useRef<{ kind: Kind; id: string } | undefined>(undefined);
+  const autoSyncTimer = useRef<number>(0),
+    lastFocusSyncAt = useRef<number>(0),
+    syncPausedByMismatch = useRef(false),
+    editorDirtyRef = useRef(false),
     queue = useRef(new ActionQueue()),
     gate = useRef(new SyncGate());
+  editorDirtyRef.current = editorDirty;
+  selectedRef.current = selected;
   async function reload() {
     const d = await invoke<Data & { revision: number }>("read");
     current.current = d;
     setData(d);
   }
+  function scheduleAutoSync(delayMs = 500) {
+    if (!current.current?.url || syncPausedByMismatch.current) return;
+    clearTimeout(autoSyncTimer.current);
+    autoSyncTimer.current = window.setTimeout(() => {
+      sync(false, false, true);
+    }, delayMs);
+  }
   useEffect(() => {
+    invoke<string>("app_version")
+      .then((v) => {
+        if (v) setVersion(v);
+      })
+      .catch(() => {});
     const refresh = () => {
       setClock(Date.now());
       enqueue(reload);
+    };
+    const onFocus = () => {
+      const now = Date.now();
+      if (
+        current.current?.url &&
+        !syncPausedByMismatch.current &&
+        !editorDirtyRef.current &&
+        now - lastFocusSyncAt.current >= 5000
+      ) {
+        lastFocusSyncAt.current = now;
+        sync(false, false, true);
+      }
     };
     const listeners = [
       listen<ToastAction>("kedado://toast-action", (event) =>
@@ -190,29 +308,53 @@ function App() {
       ),
       listen("kedado://data-changed", refresh),
       listen("kedado://day-rollover", refresh),
-      listen("kedado://sync", () => sync(false, true)),
+      listen("kedado://sync", () => sync(false, true, false)),
       listen<string>("kedado://error", (e) => setMessage(e.payload)),
       listen<number>("kedado://close", (event) => {
-        enqueue(() =>
-          closeAfterDraft(queue.current, flushPending, (action) =>
+        enqueue(async () => {
+          if (editorDirtyRef.current && !pending.current) {
+            setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」后再关闭");
+            await desktopAction("close_deferred", String(event.payload));
+            await desktopAction("reveal").catch(() => {});
+            return;
+          }
+          await closeAfterDraft(queue.current, flushPending, (action) =>
             desktopAction(action, String(event.payload)),
-          ),
-        );
+          );
+        });
       }),
     ];
     Promise.all(listeners)
       .then(() => desktopAction("ready"))
       .catch((e) => setMessage(String(e)))
-      .finally(refresh);
+      .finally(async () => {
+        await enqueue(reload);
+        if (current.current?.url && !syncPausedByMismatch.current) {
+          sync(false, false, true);
+        }
+      });
     invoke<{ registered: boolean }>("desktop_state")
       .then((p) => {
         if (!p.registered)
           setMessage("快速录入快捷键注册失败，请在设置中更换组合");
       })
       .catch((e) => setMessage(String(e)));
+    window.addEventListener("focus", onFocus);
     const interval = setInterval(() => setClock(Date.now()), 30000);
+    const autoSyncInterval = setInterval(() => {
+      if (
+        current.current?.url &&
+        !syncPausedByMismatch.current &&
+        !editorDirtyRef.current
+      ) {
+        sync(false, false, true);
+      }
+    }, 15000);
     return () => {
       clearInterval(interval);
+      clearInterval(autoSyncInterval);
+      clearTimeout(autoSyncTimer.current);
+      window.removeEventListener("focus", onFocus);
       listeners.forEach((stop) => stop.then((f) => f()));
     };
   }, []);
@@ -247,8 +389,8 @@ function App() {
     });
   }
   function clearDraft() {
-    clearTimeout(timer.current);
     pending.current = undefined;
+    setEditorDirty(false);
     setStatus("");
     setMessage("");
     setSyncVersion((x) => x + 1);
@@ -259,6 +401,7 @@ function App() {
   async function write(k: Kind, item: Item, action = "save", target = "") {
     await invoke("mutate", { kind: k, item, action, target });
     await reload();
+    scheduleAutoSync();
   }
   async function flush() {
     const job = pending.current;
@@ -275,39 +418,46 @@ function App() {
     const fresh = live();
     if (pending.current === job) {
       pending.current = undefined;
+      setEditorDirty(false);
       setStatus("已保存");
+      setSyncVersion((x) => x + 1);
     } else if (pending.current && fresh) pending.current.base = fresh;
     setMessage("");
   }
-  function edit(item: Item) {
+  function saveItem(item: Item, baseItem: Item) {
     const k = selected!.kind;
-    const base =
-      pending.current?.base ??
-      current.current![k].find((x) => x.id === item.id) ??
-      item;
+    const base = pending.current?.base ?? baseItem;
     pending.current = { kind: k, item, base };
     queue.current.reset();
     setStatus("保存中");
-    clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => enqueue(flush), 350);
+    void enqueue(flush);
   }
   async function flushPending() {
-    clearTimeout(timer.current);
     while (pending.current) await flush();
   }
   function after(fn: Action) {
     return enqueue(() => queue.current.proceed(flushPending, fn));
   }
   function select(k?: Kind, item?: Item) {
+    if (editorDirtyRef.current) {
+      setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」");
+      return;
+    }
     after(() => {
       setSelected(k && item ? { kind: k, id: item.id } : undefined);
+      setEditorDirty(false);
       setStatus("");
     });
   }
   function navigate(i: number) {
+    if (editorDirtyRef.current) {
+      setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」");
+      return;
+    }
     after(() => {
       setPage(i);
       setSelected(undefined);
+      setEditorDirty(false);
       setPicked("");
       setKind(kinds[i - 1] ?? "dailyTasks");
     });
@@ -320,34 +470,47 @@ function App() {
       } finally {
         await reload();
       }
+      if (cmd === "configure") {
+        syncPausedByMismatch.current = false;
+        setSyncMismatch("");
+        scheduleAutoSync(200);
+      }
       url = current.current!.url;
       setMessage("设置已保存");
     });
     return url;
   }
-  function sync(probe = false, tray = false) {
+  function sync(probe = false, tray = false, silent = false) {
+    if (silent && syncPausedByMismatch.current) return;
     enqueue(async () => {
       await prepareSync(flushPending, () => setStatus("未保存"));
       void gate.current
         .start(async () => {
-          setMessage("连接中…");
+          if (!silent) setMessage("连接中…");
           try {
-            if (!current.current?.url) throw Error("请在设置中配置同步服务");
-            setMessage(
-              await invoke<string>("synchronize", {
-                probe,
-                today: day(current.current.hour),
-              }),
-            );
+            if (!current.current?.url) {
+              if (!silent) throw Error("请在设置中配置同步服务");
+              return;
+            }
+            const res = await invoke<string>("synchronize", {
+              probe,
+              today: day(current.current.hour),
+            });
+            syncPausedByMismatch.current = false;
+            setLastAutoSyncError("");
+            if (!silent) setMessage(res);
           } catch (e) {
             const raw = String(e);
             const marker = "SYNC_SCHEMA_MISMATCH:";
             const idx = raw.indexOf(marker);
             if (idx >= 0) {
+              syncPausedByMismatch.current = true;
               const detail = raw.slice(idx + marker.length).trim();
               setSyncMismatch(detail);
               setMessage("同步已暂停：服务端版本与客户端不匹配");
               await desktopAction("reveal").catch(() => {});
+            } else if (silent) {
+              setLastAutoSyncError(raw);
             } else {
               await syncFailure(e, tray, setMessage, () =>
                 desktopAction("tray_sync_error"),
@@ -356,11 +519,15 @@ function App() {
           } finally {
             await enqueue(async () => {
               await reload();
-              if (!pending.current) setSyncVersion((x) => x + 1);
+              if (!pending.current && !editorDirtyRef.current) {
+                setSyncVersion((x) => x + 1);
+              }
             });
           }
         }, setBusy)
-        .catch((e) => setMessage(String(e)));
+        .catch((e) => {
+          if (!silent) setMessage(String(e));
+        });
     });
   }
   function handleToast(event: ToastAction) {
@@ -376,9 +543,15 @@ function App() {
             await executeChange(route.kind, route.item, route.operation);
             return;
           }
+          if (editorDirtyRef.current) {
+            await desktopAction("reveal").catch(() => {});
+            setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」后再跳转提醒条目");
+            return;
+          }
           setClock(Date.now());
           setPicked("");
           setStatus("");
+          setEditorDirty(false);
           setSyncVersion((x) => x + 1);
           if (route.view === "today") {
             setPage(0);
@@ -416,8 +589,16 @@ function App() {
       );
       await write(k, op.item, op.action, op.target);
     } else await write(k, live, action);
-    if (action === "delete" || action === "archive") setSelected(undefined);
-    else setSyncVersion((x) => x + 1);
+    if (action === "delete" || action === "archive") {
+      setSelected(undefined);
+      setEditorDirty(false);
+    } else if (
+      !editorDirtyRef.current &&
+      selectedRef.current?.kind === k &&
+      selectedRef.current?.id === item.id
+    ) {
+      setSyncVersion((x) => x + 1);
+    }
   }
   function change(k: Kind, item: Item, action: string) {
     const execute = () => executeChange(k, item, action);
@@ -661,7 +842,10 @@ function App() {
         ))}
         <footer>
           {themeControls(true)}
-          <small className="pill">
+          <small
+            className="pill"
+            title={lastAutoSyncError ? `最近自动同步异常：${lastAutoSyncError}` : undefined}
+          >
             <i />
             {busy
               ? "同步中"
@@ -685,6 +869,7 @@ function App() {
             <Icon name="help" />
             使用教程
           </button>
+          <small className="version-tag">v{version}</small>
         </footer>
       </nav>
       <main>
@@ -714,9 +899,11 @@ function App() {
             <DesktopSettings />
             <Config
               data={{ ...data, theme: appearance?.mode || data.theme }}
+              busy={busy}
               run={run}
               sync={sync}
             />
+            <UpdateSection version={version} onError={setMessage} />
             <McpCenter key={data.url} url={data.url} />
           </>
         ) : (
@@ -727,10 +914,15 @@ function App() {
                 className="line"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (editorDirtyRef.current) {
+                    setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」");
+                    return;
+                  }
                   after(async () => {
                     const item = create(kind, title.trim(), date);
                     await write(kind, item);
                     setSelected({ kind, id: item.id });
+                    setEditorDirty(false);
                     setStatus("已保存");
                     setTitle("");
                   });
@@ -833,9 +1025,11 @@ function App() {
           <Editor
             key={active.id + selected.kind + syncVersion}
             item={active}
-            save={edit}
+            save={saveItem}
             today={today}
             holidays={data.holidays}
+            onDirtyChange={setEditorDirty}
+            onDiscard={() => discard()}
             completedToday={
               selected.kind === "dailyTasks" &&
               data.dailyTaskLogs.some(
@@ -846,8 +1040,11 @@ function App() {
               )
             }
             close={() => {
-              if (status === "未保存") discard(() => setSelected(undefined));
-              else select();
+              if (editorDirtyRef.current || status === "未保存") {
+                setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」");
+                return;
+              }
+              select();
             }}
             action={(a) => change(selected.kind, active, a)}
             status={status}
