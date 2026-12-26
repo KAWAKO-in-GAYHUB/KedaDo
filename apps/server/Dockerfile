@@ -6,6 +6,7 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/holiday-data/package.json packages/holiday-data/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp-stdio-bridge/package.json packages/mcp-stdio-bridge/
+COPY apps/desktop/package.json apps/desktop/
 COPY apps/server/package.json apps/server/
 
 RUN npm ci
@@ -27,6 +28,7 @@ COPY package.json package-lock.json ./
 COPY packages/holiday-data/package.json packages/holiday-data/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp-stdio-bridge/package.json packages/mcp-stdio-bridge/
+COPY apps/desktop/package.json apps/desktop/
 COPY apps/server/package.json apps/server/
 
 RUN npm ci --omit=dev
