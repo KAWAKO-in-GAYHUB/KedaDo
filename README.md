@@ -1,6 +1,8 @@
 # 刻答清单（KedaDo）
 
-跨平台每日 Todo 清单、非每日待办、公/农历纪念日与生日提醒，以及 AI Agent（MCP / OpenAPI）原生联动系统。
+**简体中文** | [English](./README_EN.md)
+
+开源自托管的 AI 原生待办与纪念日清单（类滴答清单体验），支持每日待办、公/农历纪念日、调休日历及 MCP / OpenAPI 接入。
 
 ## 核心特性
 
@@ -111,3 +113,20 @@ KEDADO_API_KEY=dev-secret-strong-key npm run dev:server
 ## 许可证
 
 本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。详见根目录 [LICENSE](./LICENSE)。
+
+## 支持项目
+
+如果刻答清单对你有帮助，欢迎 Star 本仓库，也可以请作者喝杯咖啡：
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="./docs/images/wechat-pay.png" width="200" alt="微信支付收款码" /><br />
+      <sub><b>微信支付</b></sub>
+    </td>
+    <td align="center">
+      <img src="./docs/images/alipay.png" width="200" alt="支付宝收款码" /><br />
+      <sub><b>支付宝</b></sub>
+    </td>
+  </tr>
+</table>
