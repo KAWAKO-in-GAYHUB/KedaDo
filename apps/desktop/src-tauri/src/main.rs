@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
@@ -174,6 +175,7 @@ fn main() -> anyhow::Result<()> {
             appearance::set_appearance,
             update::app_version,
             update::check_update,
+            update::install_update,
             update::open_release_url
         ])
         .run(tauri::generate_context!())?;

@@ -24,6 +24,16 @@ pub fn show_main(app: &AppHandle) {
 pub fn should_reveal(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--autostart")
 }
+fn consume_reveal_after_update(db: &rusqlite::Connection) -> Result<bool> {
+    if db::meta(db, "reveal_after_update")? == "1" {
+        db::set(db, "reveal_after_update", "0")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+fn should_show_on_startup(args: &[String], silent: bool, reveal_after_update: bool) -> bool {
+    reveal_after_update || should_reveal(args) || !silent
+}
 fn contains_cursor(x: i32, y: i32, width: u32, height: u32, p: PhysicalPosition<f64>) -> bool {
     p.x >= x as f64
         && p.y >= y as f64
@@ -451,7 +461,10 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     for config in &app.config().app.windows {
         tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
     }
-    if !std::env::args().any(|a| a == "--autostart") || preference(app, "silent")? == "0" {
+    let args: Vec<String> = std::env::args().collect();
+    let silent = preference(app, "silent")? != "0";
+    let reveal_after_update = consume_reveal_after_update(&*app.state::<Store>().lock()?)?;
+    if should_show_on_startup(&args, silent, reveal_after_update) {
         show_main(app)
     }
     reminders::start(app.clone());
@@ -556,6 +569,22 @@ mod tests {
         ));
         assert!(!should_reveal(&["kedado".into(), "--autostart".into()]));
         assert!(should_reveal(&["kedado".into()]));
+        assert!(!should_show_on_startup(
+            &["kedado".into(), "--autostart".into()],
+            true,
+            false
+        ));
+        assert!(should_show_on_startup(
+            &["kedado".into(), "--autostart".into()],
+            true,
+            true
+        ));
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db::init(&db).unwrap();
+        assert!(!consume_reveal_after_update(&db).unwrap());
+        db::set(&db, "reveal_after_update", "1").unwrap();
+        assert!(consume_reveal_after_update(&db).unwrap());
+        assert!(!consume_reveal_after_update(&db).unwrap());
     }
     #[test]
     fn quick_fields_are_checked_at_ipc_boundary() -> Result<()> {

@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AUTO_UPDATE_CHECK_INTERVAL_MS,
   AutoUpdateChecker,
+  deriveUpdateSectionView,
+  formatUpdateProgress,
+  getUpdateProgressPercent,
   hasAvailableUpdate,
   shouldShowUpdatePanel,
   type UpdateCheckResult,
 } from "../src/updateCheck";
+import {
+  buildLatestManifest,
+  escapePowerShellSingleQuoted,
+  packageWindowsArtifacts,
+} from "../scripts/package-windows.mjs";
 
 const noUpdateResult: UpdateCheckResult = {
   currentVersion: "0.1.0",
@@ -315,4 +325,189 @@ describe("Desktop sidebar and settings layout structure", () => {
     expect(tIdx).toBeGreaterThan(-1);
     expect(wIdx).toBeGreaterThan(tIdx);
   });
+
+  it("formats in-app updater download progress and handles edge cases", () => {
+    expect(formatUpdateProgress(null)).toBe("准备更新…");
+    expect(
+      formatUpdateProgress({ stage: "checking", downloaded: 0, total: null }),
+    ).toBe("正在验证更新签名…");
+    expect(
+      formatUpdateProgress({
+        stage: "downloading",
+        downloaded: 2 * 1024 * 1024,
+        total: 4 * 1024 * 1024,
+      }),
+    ).toBe("正在下载更新：50%（2.0 / 4.0 MB）");
+    expect(
+      formatUpdateProgress({
+        stage: "downloading",
+        downloaded: 6 * 1024 * 1024,
+        total: 4 * 1024 * 1024,
+      }),
+    ).toBe("正在下载更新：100%（6.0 / 4.0 MB）");
+    expect(
+      formatUpdateProgress({
+        stage: "downloading",
+        downloaded: 1024 * 1024,
+        total: 0,
+      }),
+    ).toBe("正在下载更新：1.0 MB");
+    expect(
+      formatUpdateProgress({
+        stage: "downloading",
+        downloaded: -100,
+        total: -1,
+      }),
+    ).toBe("正在下载更新：0.0 MB");
+    expect(
+      formatUpdateProgress({ stage: "installing", downloaded: 0, total: null }),
+    ).toBe("下载完成，正在启动安装器…");
+
+    expect(
+      getUpdateProgressPercent({ stage: "downloading", downloaded: 10, total: 0 }),
+    ).toBeNull();
+    expect(
+      getUpdateProgressPercent({ stage: "downloading", downloaded: 150, total: 100 }),
+    ).toBe(100);
+    expect(
+      getUpdateProgressPercent({ stage: "checking", downloaded: 50, total: 100 }),
+    ).toBeNull();
+  });
+
+  it("derives UpdateSection state for installed, portable, missing-manifest, and installing flows", () => {
+    const installedView = deriveUpdateSectionView(
+      { ...hasUpdateResult, isInstalled: true, canInAppUpdate: true },
+      false,
+      false,
+      null,
+    );
+    expect(installedView.canInApp).toBe(true);
+    expect(installedView.showPortableNotice).toBe(false);
+    expect(installedView.githubButtonPrimary).toBe(false);
+
+    const portableView = deriveUpdateSectionView(
+      { ...hasUpdateResult, isInstalled: false, canInAppUpdate: false },
+      false,
+      false,
+      null,
+    );
+    expect(portableView.canInApp).toBe(false);
+    expect(portableView.showPortableNotice).toBe(true);
+    expect(portableView.githubButtonPrimary).toBe(true);
+
+    const noManifestView = deriveUpdateSectionView(
+      { ...hasUpdateResult, isInstalled: true, canInAppUpdate: false },
+      false,
+      false,
+      null,
+    );
+    expect(noManifestView.canInApp).toBe(false);
+    expect(noManifestView.showPortableNotice).toBe(false);
+    expect(noManifestView.githubButtonPrimary).toBe(true);
+
+    const installingView = deriveUpdateSectionView(
+      { ...hasUpdateResult, isInstalled: true, canInAppUpdate: true },
+      false,
+      true,
+      { stage: "downloading", downloaded: 50, total: 100 },
+    );
+    expect(installingView.progressPercent).toBe(50);
+    expect(installingView.progressText).toContain("50%");
+
+    // 确认安装状态提升至 App 顶层（切换子页不丢状态）且保留 GitHub 手动下载退路
+    expect(mainSrc).toContain("installingUpdateRef");
+    expect(mainSrc).toContain('listen<UpdateProgressEvent>("kedado://update-progress"');
+    const updateSectionSrc = mainSrc.split("function UpdateSection")[1].split("function App")[0];
+    expect(updateSectionSrc).not.toContain("useState");
+    expect(updateSectionSrc).not.toContain("disabled={installing}\n                  onClick={() => openUrl");
+  });
+
+  it("validates tauri.conf.json updater/NSIS config and package-windows.mjs artifacts & stale manifest cleanup", () => {
+    const tauriConf = JSON.parse(
+      readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"),
+    );
+    const desktopPkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    const cargoToml = readFileSync(
+      new URL("../src-tauri/Cargo.toml", import.meta.url),
+      "utf8",
+    );
+    expect(tauriConf.version).toBe(desktopPkg.version);
+    expect(cargoToml).toContain(`version="${tauriConf.version}"`);
+    expect(tauriConf.bundle.active).toBe(true);
+    expect(tauriConf.bundle.createUpdaterArtifacts).toBe(true);
+    expect(tauriConf.bundle.targets).toContain("nsis");
+    expect(tauriConf.bundle.windows.nsis.installMode).toBe("currentUser");
+    expect(tauriConf.plugins.updater.pubkey.length).toBeGreaterThan(20);
+    expect(tauriConf.plugins.updater.requireSignedVersion).toBe(true);
+    expect(tauriConf.plugins.updater.endpoints).toContain(
+      "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/latest/download/latest.json",
+    );
+
+    expect(escapePowerShellSingleQuoted("C:\\a'b\\c")).toBe("C:\\a''b\\c");
+    expect(() =>
+      buildLatestManifest({ version: "0.1.1", signature: "   ", setupName: "a.exe" }),
+    ).toThrow();
+
+    const dir = mkdtempSync(join(tmpdir(), "kedado-pkg-test-"));
+    try {
+      const nsisSrc = join(dir, "KedaDo_0.1.1_x64-setup.exe");
+      const sigSrc = `${nsisSrc}.sig`;
+      const binSrc = join(dir, "kedado.exe");
+      const outDir = join(dir, "out");
+      writeFileSync(nsisSrc, "fake-nsis");
+      writeFileSync(sigSrc, "fake-signature\n");
+      writeFileSync(binSrc, "fake-exe");
+
+      // 缺少安装包时报错
+      expect(() =>
+        packageWindowsArtifacts({
+          version: "0.1.1",
+          nsisSource: join(dir, "missing.exe"),
+          sigSource: sigSrc,
+          binarySource: binSrc,
+          outDir,
+        }),
+      ).toThrow(/找不到 NSIS 安装包/);
+
+      // 正常带签名打包 -> 生成 setup + portable zip + latest.json
+      const withSig = packageWindowsArtifacts({
+        version: "0.1.1",
+        nsisSource: nsisSrc,
+        sigSource: sigSrc,
+        binarySource: binSrc,
+        outDir,
+      });
+      expect(withSig.map((r) => r.file)).toHaveLength(3);
+      // 验证便携版 zip 包含 KedaDo.exe 和说明文件，且绝不包含 uninstall.exe
+      const portableZipBytes = readFileSync(
+        join(outDir, "KedaDo-Desktop-v0.1.1-windows-x64-portable.zip"),
+      );
+      expect(portableZipBytes.includes(Buffer.from("KedaDo.exe"))).toBe(true);
+      expect(portableZipBytes.includes(Buffer.from("uninstall.exe"))).toBe(false);
+      const latestPath = join(outDir, "latest.json");
+      const manifest = JSON.parse(readFileSync(latestPath, "utf8"));
+      expect(manifest.version).toBe("0.1.1");
+      expect(Date.parse(manifest.pub_date)).not.toBeNaN();
+      expect(manifest.platforms["windows-x86_64"]).toEqual({
+        signature: "fake-signature",
+        url: "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.1.1/KedaDo-Desktop-v0.1.1-windows-x64-setup.exe",
+      });
+
+      // 缺失签名再次打包 -> 必须清理残留旧 latest.json
+      rmSync(sigSrc);
+      const withoutSig = packageWindowsArtifacts({
+        version: "0.1.1",
+        nsisSource: nsisSrc,
+        sigSource: sigSrc,
+        binarySource: binSrc,
+        outDir,
+      });
+      expect(withoutSig).toHaveLength(2);
+      expect(existsSync(latestPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 });

@@ -7,6 +7,64 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   notes: string;
   status: string;
+  isInstalled?: boolean;
+  canInAppUpdate?: boolean;
+}
+
+export interface UpdateProgressEvent {
+  stage: "checking" | "downloading" | "installing";
+  downloaded: number;
+  total: number | null;
+}
+
+export function formatUpdateProgress(p: UpdateProgressEvent | null): string {
+  if (!p) return "准备更新…";
+  if (p.stage === "checking") return "正在验证更新签名…";
+  if (p.stage === "installing") return "下载完成，正在启动安装器…";
+  const safeDownloaded =
+    Number.isFinite(p.downloaded) && p.downloaded > 0 ? p.downloaded : 0;
+  const mb = (safeDownloaded / (1024 * 1024)).toFixed(1);
+  if (p.total !== null && Number.isFinite(p.total) && p.total > 0) {
+    const pct = Math.min(100, Math.round((safeDownloaded / p.total) * 100));
+    const totalMb = (p.total / (1024 * 1024)).toFixed(1);
+    return `正在下载更新：${pct}%（${mb} / ${totalMb} MB）`;
+  }
+  return `正在下载更新：${mb} MB`;
+}
+
+export function getUpdateProgressPercent(
+  p: UpdateProgressEvent | null,
+): number | null {
+  if (!p || p.stage !== "downloading") return null;
+  if (p.total === null || !Number.isFinite(p.total) || p.total <= 0) {
+    return null;
+  }
+  const safeDownloaded =
+    Number.isFinite(p.downloaded) && p.downloaded > 0 ? p.downloaded : 0;
+  return Math.min(100, Math.round((safeDownloaded / p.total) * 100));
+}
+
+export function deriveUpdateSectionView(
+  info: UpdateCheckResult | null | undefined,
+  manualChecked: boolean,
+  installing: boolean,
+  progress: UpdateProgressEvent | null,
+) {
+  const showPanel = shouldShowUpdatePanel(info, manualChecked);
+  const updateAvailable = hasAvailableUpdate(info);
+  const canInApp = Boolean(updateAvailable && info.canInAppUpdate);
+  const showPortableNotice = Boolean(
+    updateAvailable && info.isInstalled === false,
+  );
+  return {
+    showPanel,
+    updateAvailable,
+    canInApp,
+    showPortableNotice,
+    githubButtonPrimary: updateAvailable && !canInApp,
+    progressPercent: installing ? getUpdateProgressPercent(progress) : null,
+    progressText: installing ? formatUpdateProgress(progress) : "",
+  };
 }
 
 export function hasAvailableUpdate(

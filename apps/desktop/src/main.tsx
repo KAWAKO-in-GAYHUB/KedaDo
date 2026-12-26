@@ -44,9 +44,10 @@ import { Editor } from "./Editor";
 import { TutorialModal } from "./TutorialModal";
 import {
   AutoUpdateChecker,
+  deriveUpdateSectionView,
   hasAvailableUpdate,
-  shouldShowUpdatePanel,
   type UpdateCheckResult,
+  type UpdateProgressEvent,
 } from "./updateCheck";
 import "./style.css";
 
@@ -154,54 +155,88 @@ function Config({
 function UpdateSection({
   version,
   checking,
+  installing,
+  progress,
   info,
   manualChecked,
   onCheck,
+  onInstall,
   onError,
 }: {
   version: string;
   checking: boolean;
+  installing: boolean;
+  progress: UpdateProgressEvent | null;
   info: UpdateCheckResult | null;
   manualChecked: boolean;
   onCheck: () => void;
+  onInstall: () => void;
   onError: (msg: string) => void;
 }) {
   function openUrl(url: string) {
     invoke("open_release_url", { url }).catch((e) => onError(String(e)));
   }
 
-  const showPanel = shouldShowUpdatePanel(info, manualChecked);
-  const updateAvailable = hasAvailableUpdate(info);
+  const view = deriveUpdateSectionView(info, manualChecked, installing, progress);
 
   return (
     <section>
       <h3>版本与更新</h3>
       <div className="line update-row">
         <b>当前版本：v{version}</b>
-        {updateAvailable && (
+        {view.updateAvailable && info && (
           <span className="version-update-badge">
             有新版 v{info.latestVersion}
           </span>
         )}
-        <button type="button" disabled={checking} onClick={onCheck}>
+        <button type="button" disabled={checking || installing} onClick={onCheck}>
           {checking ? "检查中…" : "检查更新"}
         </button>
       </div>
-      {showPanel && (
+      {view.showPanel && info && (
         <div className="repeat-block" role="status" aria-live="polite">
-          {updateAvailable ? (
+          {view.updateAvailable ? (
             <>
               <small>
                 发现新版本：v{info.latestVersion}（当前 v{info.currentVersion}）
               </small>
               {info.notes && <div className="update-notes">{info.notes}</div>}
-              <button
-                type="button"
-                className="primary"
-                onClick={() => openUrl(info.releaseUrl)}
-              >
-                前往 GitHub 下载新版
-              </button>
+              {installing && (
+                <div className="update-progress">
+                  <small>{view.progressText}</small>
+                  {view.progressPercent !== null && (
+                    <progress
+                      value={view.progressPercent}
+                      max={100}
+                      aria-label="更新下载进度"
+                    />
+                  )}
+                </div>
+              )}
+              {view.showPortableNotice && (
+                <small>
+                  当前为便携版，不支持软件内自动覆盖更新；如需一键更新可改用安装版。
+                </small>
+              )}
+              <div className="line update-row">
+                {view.canInApp && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={installing}
+                    onClick={onInstall}
+                  >
+                    {installing ? "正在更新…" : "立即下载并更新"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={view.githubButtonPrimary ? "primary" : undefined}
+                  onClick={() => openUrl(info.releaseUrl)}
+                >
+                  前往 GitHub 下载新版
+                </button>
+              </div>
             </>
           ) : (
             <div className="line update-row">
@@ -252,9 +287,29 @@ function App() {
       "general",
     ),
     [checkingUpdate, setCheckingUpdate] = useState(false),
+    [installingUpdate, setInstallingUpdate] = useState(false),
+    [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(
+      null,
+    ),
     [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null),
     [manualUpdateChecked, setManualUpdateChecked] = useState(false);
   const updateChecker = useRef<AutoUpdateChecker | null>(null);
+  const installingUpdateRef = useRef(false);
+  function startInstallUpdate() {
+    if (installingUpdateRef.current) return;
+    installingUpdateRef.current = true;
+    setInstallingUpdate(true);
+    setUpdateProgress({ stage: "checking", downloaded: 0, total: null });
+    invoke("install_update")
+      .catch((e) => {
+        setMessage("自动更新失败：" + String(e));
+      })
+      .finally(() => {
+        installingUpdateRef.current = false;
+        setInstallingUpdate(false);
+        setUpdateProgress(null);
+      });
+  }
   const toastRow = useRef<HTMLDivElement>(null);
   const [locate, setLocate] = useState(0);
   useEffect(() => {
@@ -318,6 +373,9 @@ function App() {
       }
     };
     const listeners = [
+      listen<UpdateProgressEvent>("kedado://update-progress", (event) =>
+        setUpdateProgress(event.payload),
+      ),
       listen<ToastAction>("kedado://toast-action", (event) =>
         handleToast(event.payload),
       ),
@@ -954,9 +1012,12 @@ function App() {
                 <UpdateSection
                   version={version}
                   checking={checkingUpdate}
+                  installing={installingUpdate}
+                  progress={updateProgress}
                   info={updateInfo}
                   manualChecked={manualUpdateChecked}
                   onCheck={() => void updateChecker.current?.check(false)}
+                  onInstall={startInstallUpdate}
                   onError={setMessage}
                 />
                 <DesktopSettings />

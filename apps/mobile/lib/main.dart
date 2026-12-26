@@ -10,6 +10,7 @@ import 'data/app_store.dart';
 import 'data/local_db.dart';
 import 'data/update_service.dart';
 import 'features/calendar/calendar_page.dart';
+import 'features/common/update_install_dialog.dart';
 import 'features/daily/daily_page.dart';
 import 'features/settings/settings_page.dart';
 import 'features/special_days/special_days_page.dart';
@@ -185,26 +186,56 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: const Text('稍后再说'),
                   ),
-                  FilledButton(
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      final ok = await UpdateService.openReleaseUrl(
-                        update.releaseUrl,
-                      );
-                      if (!ok && mounted) {
-                        await Clipboard.setData(
-                          ClipboardData(text: update.releaseUrl),
+                  if (update.canInAppUpdate) ...[
+                    TextButton(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        final ok = await UpdateService.openReleaseUrl(
+                          update.releaseUrl,
                         );
+                        if (!ok && mounted) {
+                          await Clipboard.setData(
+                            ClipboardData(text: update.releaseUrl),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
+                            ),
+                          );
+                        }
+                      },
+                      child: const Text('前往 GitHub 下载'),
+                    ),
+                    FilledButton(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
                         if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
-                          ),
+                        await showInAppUpdateDialog(context, update);
+                      },
+                      child: const Text('立即下载并更新'),
+                    ),
+                  ] else
+                    FilledButton(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        final ok = await UpdateService.openReleaseUrl(
+                          update.releaseUrl,
                         );
-                      }
-                    },
-                    child: const Text('前往 GitHub 下载'),
-                  ),
+                        if (!ok && mounted) {
+                          await Clipboard.setData(
+                            ClipboardData(text: update.releaseUrl),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
+                            ),
+                          );
+                        }
+                      },
+                      child: const Text('前往 GitHub 下载'),
+                    ),
                 ],
               );
             },

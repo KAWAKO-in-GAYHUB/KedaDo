@@ -1,7 +1,7 @@
 [[permission]]
 identifier = "main-workspace"
 description = "Main workspace data, lifecycle and reminder operations"
-commands.allow = ["read", "mutate", "settings", "configure", "synchronize", "desktop_action", "desktop_state", "sync_reminders", "set_appearance", "widget_options", "widget_action", "mcp_clients", "mcp_preview", "mcp_write", "mcp_copy", "mcp_diagnose", "app_version", "check_update", "open_release_url"]
+commands.allow = ["read", "mutate", "settings", "configure", "synchronize", "desktop_action", "desktop_state", "sync_reminders", "set_appearance", "widget_options", "widget_action", "mcp_clients", "mcp_preview", "mcp_write", "mcp_copy", "mcp_diagnose", "app_version", "check_update", "install_update", "open_release_url"]
 
 [[permission]]
 identifier = "quick-create"

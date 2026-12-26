@@ -63,9 +63,42 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "KedaDo",
+    "shortDescription": "刻答清单 - AI 原生每日待办与纪念日清单",
     "icon": [
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "compression": "lzma"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk1NkEzRTFBNUU2QUU4Q0YKUldUUDZHcGVHajVxbFNHWjZ5dVJLVW9OMVljeENMd0hKN3Q3WnhFNElWbGIwejdBTVMvNnVGSWEK",
+      "endpoints": [
+        "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

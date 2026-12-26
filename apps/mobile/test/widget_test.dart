@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kedado_mobile/core/engines/calendar_engine.dart';
 import 'package:kedado_mobile/core/engines/daily_engine.dart';
 import 'package:kedado_mobile/core/engines/reminder_engine.dart';
@@ -14,6 +16,7 @@ import 'package:kedado_mobile/data/app_store.dart';
 import 'package:kedado_mobile/data/local_db.dart';
 import 'package:kedado_mobile/data/sync_service.dart';
 import 'package:kedado_mobile/data/update_service.dart';
+import 'package:kedado_mobile/features/common/update_install_dialog.dart';
 import 'package:kedado_mobile/features/daily/daily_page.dart';
 import 'package:kedado_mobile/features/settings/settings_page.dart';
 import 'package:kedado_mobile/main.dart';
@@ -2318,5 +2321,686 @@ void main() {
         });
       }
     });
+
+    test('extracts official Android APK asset and rejects untrusted/traversal URLs', () {
+      const officialApk =
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/KedaDo-Mobile-v0.2.0-android.apk';
+      const sha =
+          'c7bcffa73a486b50611d0229e79e9237da56314b14d7ba19911217767b2edcda';
+      expect(UpdateService.isAllowedApkDownloadUrl(officialApk), isTrue);
+      expect(
+        UpdateService.isAllowedApkDownloadUrl(
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/APP.APK',
+        ),
+        isTrue,
+      );
+      // 拒绝 %2e%2e 编码路径穿越、反斜杠、段数不等于 6、端口、userinfo、控制字符、非 .apk
+      for (final bad in [
+        'https://evil.example/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/a.apk',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/setup.exe',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo/%2e%2e/%2e%2e/evil/repo',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v1/%2e%2e/a.apk',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/extra/a.apk',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/a.apk',
+        'https://github.com:8443/KAWAKO-in-GAYHUB/KedaDo/releases/download/v1/a.apk',
+        'https://user@github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v1/a.apk',
+        'https://github.com/KAWAKO-in-GAYHUB/KedaDo\\releases\\download\\v1\\a.apk',
+      ]) {
+        expect(UpdateService.isAllowedApkDownloadUrl(bad), isFalse, reason: bad);
+      }
+      expect(
+        UpdateService.isAllowedReleaseUrl(
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/%2e%2e/%2e%2e/evil/repo',
+        ),
+        isFalse,
+      );
+
+      final parsed = UpdateService.extractAndroidApkAsset({
+        'assets': [
+          {
+            'name': 'other.apk',
+            'size': 100,
+            'browser_download_url':
+                'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/other.apk',
+          },
+          {
+            'name': 'KedaDo-Mobile-v0.2.0-android.apk',
+            'size': 64906876,
+            'digest': 'SHA256:${sha.toUpperCase()}',
+            'browser_download_url': officialApk,
+          },
+        ],
+      });
+      expect(parsed, isNotNull);
+      expect(parsed!.url, officialApk);
+      expect(parsed.size, 64906876);
+      expect(parsed.sha256, sha);
+
+      // 回退到普通合法 .apk、过滤非法 digest 和 size <= 0
+      final fallback = UpdateService.extractAndroidApkAsset({
+        'assets': [
+          {
+            'name': 'evil.apk',
+            'browser_download_url': 'https://evil.example/evil.apk',
+          },
+          {
+            'name': 'app-release.apk',
+            'size': 0,
+            'digest': 'sha256:not-64-hex',
+            'browser_download_url':
+                'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/app-release.apk',
+          },
+        ],
+      });
+      expect(fallback, isNotNull);
+      expect(fallback!.size, isNull);
+      expect(fallback.sha256, isNull);
+      expect(UpdateService.extractAndroidApkAsset({'assets': []}), isNull);
+      expect(UpdateService.extractAndroidApkAsset({}), isNull);
+    });
+
+    test('checkForUpdate handles 404, 500, missing tag, malicious html_url, timeout, and socket error', () async {
+      final res404 = await UpdateService.checkForUpdate(
+        currentVersionOverride: '0.1.1',
+        client: MockClient((_) async => http.Response('{}', 404)),
+      );
+      expect(res404.status, 'no_release');
+      expect(res404.hasUpdate, isFalse);
+
+      await expectLater(
+        UpdateService.checkForUpdate(
+          currentVersionOverride: '0.1.1',
+          client: MockClient((_) async => http.Response('{}', 500)),
+        ),
+        throwsA(predicate((e) => e.toString().contains('HTTP 500'))),
+      );
+
+      await expectLater(
+        UpdateService.checkForUpdate(
+          currentVersionOverride: '0.1.1',
+          client: MockClient((_) async => http.Response('{}', 200)),
+        ),
+        throwsA(predicate((e) => e.toString().contains('缺少版本号'))),
+      );
+
+      final resHijack = await UpdateService.checkForUpdate(
+        currentVersionOverride: '0.1.1',
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'tag_name': 'v0.2.0',
+              'html_url': 'https://evil.example/phish',
+              'body': '  说明  ',
+              'assets': [],
+            }),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+      expect(resHijack.releaseUrl, UpdateService.releasesPageUrl);
+      expect(resHijack.hasUpdate, isTrue);
+
+      await expectLater(
+        UpdateService.checkForUpdate(
+          currentVersionOverride: '0.1.1',
+          client: MockClient((_) async => throw TimeoutException('slow')),
+        ),
+        throwsA(predicate((e) => e.toString().contains('超时'))),
+      );
+
+      await expectLater(
+        UpdateService.checkForUpdate(
+          currentVersionOverride: '0.1.1',
+          client: MockClient(
+            (_) async => throw const SocketException('offline'),
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('无法连接'))),
+      );
+    });
+
+    test('downloadApk and installApkFile cover progress, cleanup, timeout/socket, SHA-256 failure, reuse, cancel, and HTTPS guard', () async {
+      const officialApk =
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/KedaDo-Mobile-v0.2.0-android.apk';
+      const sha =
+          'c7bcffa73a486b50611d0229e79e9237da56314b14d7ba19911217767b2edcda';
+      final tmpCache = Directory.systemTemp.createTempSync('kedado_apk_dl_');
+      final updatesDir = Directory('${tmpCache.path}/updates')..createSync();
+      const channel = MethodChannel('com.kedado.kedado_mobile/theme');
+
+      var shaVerifyResult = true;
+      var shaThrow = false;
+      var shaCalls = 0;
+      String? installResponse = 'launched';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'verifyFileSha256') {
+          shaCalls++;
+          if (shaThrow) {
+            throw PlatformException(code: 'HASH_FAILED', message: 'io error');
+          }
+          return shaVerifyResult;
+        }
+        if (call.method == 'installApk') {
+          return installResponse;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        if (tmpCache.existsSync()) tmpCache.deleteSync(recursive: true);
+      });
+
+      const baseInfo = UpdateInfo(
+        currentVersion: '0.1.1',
+        latestVersion: '0.2.0',
+        hasUpdate: true,
+        releaseUrl:
+            'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0',
+        notes: 'test',
+        status: 'ok',
+        apkDownloadUrl: officialApk,
+        apkSize: 8,
+        apkSha256: sha,
+      );
+
+      // 1. 非法 URL 直接拒绝
+      await expectLater(
+        UpdateService.downloadApk(
+          const UpdateInfo(
+            currentVersion: '0.1.1',
+            latestVersion: '0.2.0',
+            hasUpdate: true,
+            releaseUrl: UpdateService.releasesPageUrl,
+            notes: '',
+            status: 'ok',
+            apkDownloadUrl: 'https://evil.example/a.apk',
+          ),
+          cacheDirOverride: tmpCache,
+        ),
+        throwsA(predicate((e) => e.toString().contains('无效') || e.toString().contains('未提供'))),
+      );
+
+      // 2. 正常流式下载 + 清理旧文件 + 进度回调 + SHA-256 校验通过
+      File('${updatesDir.path}/old.apk').writeAsBytesSync([1, 2, 3]);
+      File('${updatesDir.path}/stale.part').writeAsBytesSync([4, 5]);
+      final progressEvents = <(int, int?)>[];
+      var verifyingCalled = 0;
+      final okPath = await UpdateService.downloadApk(
+        baseInfo,
+        cacheDirOverride: tmpCache,
+        onProgress: (r, t) => progressEvents.add((r, t)),
+        onVerifying: () => verifyingCalled++,
+        client: MockClient.streaming((req, _) async {
+          return http.StreamedResponse(
+            Stream.fromIterable([
+              [1, 2, 3, 4],
+              [5, 6, 7, 8],
+            ]),
+            200,
+            contentLength: 8,
+            request: req,
+          );
+        }),
+      );
+      expect(File(okPath).existsSync(), isTrue);
+      expect(File('${updatesDir.path}/old.apk').existsSync(), isFalse);
+      expect(File('${updatesDir.path}/stale.part').existsSync(), isFalse);
+      expect(progressEvents.first, (0, 8));
+      expect(progressEvents.last, (8, 8));
+      expect(verifyingCalled, 1);
+
+      // 3. 已存在且通过 SHA-256 校验的同版 APK 直接复用（不发起 HTTP 请求）
+      var httpCalls = 0;
+      final reusedPath = await UpdateService.downloadApk(
+        baseInfo,
+        cacheDirOverride: tmpCache,
+        client: MockClient.streaming((req, _) async {
+          httpCalls++;
+          return http.StreamedResponse(const Stream.empty(), 200);
+        }),
+      );
+      expect(reusedPath, okPath);
+      expect(httpCalls, 0);
+      File(okPath).deleteSync();
+
+      // 4. HTTP 非 200 报错且不残留 .part
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming(
+            (req, _) async => http.StreamedResponse(const Stream.empty(), 404, request: req),
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('HTTP 404'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 5. 下载不完整报错并清理 .part
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming(
+            (req, _) async => http.StreamedResponse(
+              Stream.fromIterable([[1, 2, 3]]),
+              200,
+              contentLength: 8,
+              request: req,
+            ),
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('不完整'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 6. 空包报错并清理
+      await expectLater(
+        UpdateService.downloadApk(
+          const UpdateInfo(
+            currentVersion: '0.1.1',
+            latestVersion: '0.2.0',
+            hasUpdate: true,
+            releaseUrl: UpdateService.releasesPageUrl,
+            notes: '',
+            status: 'ok',
+            apkDownloadUrl: officialApk,
+          ),
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming(
+            (req, _) async => http.StreamedResponse(const Stream.empty(), 200, request: req),
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('为空'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 7. 流读取超时/断网时必须关闭 sink 并删除 .part
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming((req, _) async {
+            return http.StreamedResponse(
+              Stream<List<int>>.multi((ctrl) {
+                ctrl.add([1, 2]);
+                ctrl.addError(TimeoutException('stalled'));
+                ctrl.close();
+              }),
+              200,
+              contentLength: 8,
+              request: req,
+            );
+          }),
+        ),
+        throwsA(predicate((e) => e.toString().contains('超时'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming((req, _) async {
+            return http.StreamedResponse(
+              Stream<List<int>>.multi((ctrl) {
+                ctrl.add([1, 2]);
+                ctrl.addError(const SocketException('reset'));
+                ctrl.close();
+              }),
+              200,
+              contentLength: 8,
+              request: req,
+            );
+          }),
+        ),
+        throwsA(predicate((e) => e.toString().contains('网络中断'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 8. SHA-256 返回 false 与抛出 PlatformException 时，均必须删除已重命名的最终 APK
+      shaVerifyResult = false;
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming(
+            (req, _) async => http.StreamedResponse(
+              Stream.fromIterable([[1, 2, 3, 4, 5, 6, 7, 8]]),
+              200,
+              contentLength: 8,
+              request: req,
+            ),
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('SHA-256'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      shaThrow = true;
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: MockClient.streaming(
+            (req, _) async => http.StreamedResponse(
+              Stream.fromIterable([[1, 2, 3, 4, 5, 6, 7, 8]]),
+              200,
+              contentLength: 8,
+              request: req,
+            ),
+          ),
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+      shaThrow = false;
+      shaVerifyResult = true;
+
+      // 9. 下载途中取消时抛出 UpdateDownloadCancelledException 且清理 .part
+      var cancelled = false;
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          isCancelled: () => cancelled,
+          client: MockClient.streaming((req, _) async {
+            return http.StreamedResponse(
+              Stream<List<int>>.multi((ctrl) {
+                ctrl.add([1, 2]);
+                cancelled = true;
+                ctrl.add([3, 4]);
+                ctrl.close();
+              }),
+              200,
+              contentLength: 8,
+              request: req,
+            );
+          }),
+        ),
+        throwsA(isA<UpdateDownloadCancelledException>()),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 9.5 重定向降级到明文 HTTP 时必须拒绝
+      await expectLater(
+        UpdateService.downloadApk(
+          baseInfo,
+          cacheDirOverride: tmpCache,
+          client: _UrlReturningClient(
+            finalUrl: Uri.parse('http://insecure.example/fake.apk'),
+            bytes: [1, 2, 3, 4, 5, 6, 7, 8],
+          ),
+        ),
+        throwsA(predicate((e) => e.toString().contains('HTTPS'))),
+      );
+      expect(updatesDir.listSync(), isEmpty);
+
+      // 10. installApkFile 返回状态解析
+      installResponse = 'launched';
+      expect(
+        await UpdateService.installApkFile('/tmp/a.apk'),
+        ApkInstallStatus.launched,
+      );
+      installResponse = 'needs_permission';
+      expect(
+        await UpdateService.installApkFile('/tmp/a.apk'),
+        ApkInstallStatus.needsPermission,
+      );
+      installResponse = 'unexpected';
+      await expectLater(
+        UpdateService.installApkFile('/tmp/a.apk'),
+        throwsException,
+      );
+      expect(shaCalls, greaterThan(0));
+    });
+
+    testWidgets('In-app update dialog handles download -> permission -> resume install without re-download, retry, and cancel', (
+      tester,
+    ) async {
+      const info = UpdateInfo(
+        currentVersion: '0.1.1',
+        latestVersion: '0.2.0',
+        hasUpdate: true,
+        releaseUrl:
+            'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0',
+        notes: '支持应用内更新',
+        status: 'ok',
+        apkDownloadUrl:
+            'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/KedaDo-Mobile-v0.2.0-android.apk',
+        apkSize: 10 * 1024 * 1024,
+      );
+
+      var downloadCount = 0;
+      var installCount = 0;
+      Completer<String>? firstDownload;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(extensions: const [AppThemeTokens.minimalLight]),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  showInAppUpdateDialog(
+                    context,
+                    info,
+                    downloader: (
+                      i, {
+                      onProgress,
+                      onVerifying,
+                      isCancelled,
+                      client,
+                    }) async {
+                      downloadCount++;
+                      if (downloadCount == 1) {
+                        onProgress?.call(5 * 1024 * 1024, 10 * 1024 * 1024);
+                        firstDownload = Completer<String>();
+                        return firstDownload!.future;
+                      }
+                      onProgress?.call(10 * 1024 * 1024, 10 * 1024 * 1024);
+                      onVerifying?.call();
+                      return '/cache/updates/kedado-v0.2.0.apk';
+                    },
+                    installer: (path) async {
+                      installCount++;
+                      if (installCount == 1) {
+                        return ApkInstallStatus.needsPermission;
+                      }
+                      return ApkInstallStatus.launched;
+                    },
+                  );
+                },
+                child: const Text('打开更新'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开更新'));
+      await tester.pump();
+      expect(find.textContaining('50%'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+      // 第一次下载失败 -> 展示错误与「重试下载」
+      firstDownload!.completeError(Exception('网络抖动'));
+      await tester.pumpAndSettle();
+      expect(find.text('网络抖动'), findsOneWidget);
+      expect(find.text('重试下载'), findsOneWidget);
+
+      // 点击重试下载 -> 下载成功 -> 返回 needsPermission 引导
+      await tester.tap(find.text('重试下载'));
+      await tester.pumpAndSettle();
+      expect(downloadCount, 2);
+      expect(installCount, 1);
+      expect(find.textContaining('允许来自此来源的应用'), findsOneWidget);
+      expect(find.text('继续安装'), findsOneWidget);
+
+      // 点击「继续安装」-> 复用已下好 APK（不重下）并进入 launched 状态
+      await tester.tap(find.text('继续安装'));
+      await tester.pumpAndSettle();
+      expect(downloadCount, 2);
+      expect(installCount, 2);
+      expect(find.textContaining('已打开系统安装界面'), findsOneWidget);
+
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+
+      // 验证下载中点击「取消下载」会标记取消状态并立即关闭弹窗
+      var cancelChecked = false;
+      bool Function()? capturedCancel;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(extensions: const [AppThemeTokens.minimalLight]),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  showInAppUpdateDialog(
+                    context,
+                    info,
+                    downloader: (
+                      i, {
+                      onProgress,
+                      onVerifying,
+                      isCancelled,
+                      client,
+                    }) {
+                      capturedCancel = isCancelled;
+                      return Completer<String>().future;
+                    },
+                  );
+                },
+                child: const Text('测试取消'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('测试取消'));
+      await tester.pump();
+      expect(capturedCancel?.call(), isFalse);
+      await tester.tap(find.text('取消下载'));
+      await tester.pumpAndSettle();
+      cancelChecked = capturedCancel?.call() == true;
+      expect(cancelChecked, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('Startup dialog and SettingsPage promote 立即下载并更新 when canInAppUpdate is true', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_inapp_ui_');
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => null,
+          updateChecker: ({String? currentVersionOverride}) async {
+            return const UpdateInfo(
+              currentVersion: '0.1.1',
+              latestVersion: '0.2.0',
+              hasUpdate: true,
+              releaseUrl:
+                  'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0',
+              notes: '支持应用内一键更新',
+              status: 'ok',
+              apkDownloadUrl:
+                  'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.2.0/KedaDo-Mobile-v0.2.0-android.apk',
+              apkSize: 50000000,
+            );
+          },
+        );
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          await store.checkUpdateOnStartup();
+        });
+        await tester.pumpAndSettle();
+
+        expect(find.text('立即下载并更新'), findsOneWidget);
+        expect(find.text('前往 GitHub 下载'), findsOneWidget);
+
+        await tester.tap(find.text('稍后再说'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(find.text('立即下载并更新'), findsOneWidget);
+        expect(find.text('前往 GitHub 下载'), findsOneWidget);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+      }
+    });
+
+    test('Android manifest, FileProvider paths, and MainActivity security invariants match contract', () {
+      final manifest =
+          File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      final pathsXml =
+          File('android/app/src/main/res/xml/file_paths.xml').readAsStringSync();
+      final mainKt = File(
+        'android/app/src/main/kotlin/com/kedado/kedado_mobile/MainActivity.kt',
+      ).readAsStringSync();
+
+      expect(manifest, contains('android.permission.REQUEST_INSTALL_PACKAGES'));
+      expect(manifest, contains('androidx.core.content.FileProvider'));
+      expect(manifest, contains(r'${applicationId}.fileprovider'));
+      expect(pathsXml, contains('<cache-path'));
+      expect(pathsXml, contains('path="updates/"'));
+
+      expect(mainKt, contains('Executors.newSingleThreadExecutor'));
+      expect(mainKt, contains('runOnUiThread'));
+      expect(mainKt, contains('catch (_: IOException)'));
+      expect(mainKt, contains('segments.none { it == "." || it == ".." }'));
+      expect(mainKt, contains('SHA256_REGEX'));
+      expect(mainKt, contains('FALLBACK_VERSION = "0.1.1"'));
+    });
   });
+}
+
+class _StreamedResponseWithUrl extends http.StreamedResponse
+    implements http.BaseResponseWithUrl {
+  _StreamedResponseWithUrl(
+    super.stream,
+    super.statusCode, {
+    required this.url,
+    super.contentLength,
+    super.request,
+  });
+
+  @override
+  final Uri url;
+}
+
+class _UrlReturningClient extends http.BaseClient {
+  _UrlReturningClient({required this.finalUrl, required this.bytes});
+  final Uri finalUrl;
+  final List<int> bytes;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    return _StreamedResponseWithUrl(
+      Stream.fromIterable([bytes]),
+      200,
+      url: finalUrl,
+      contentLength: bytes.length,
+      request: request,
+    );
+  }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/theme/app_theme_tokens.dart';
 import '../../data/app_store.dart';
 import '../../data/update_service.dart';
+import '../common/update_install_dialog.dart';
 import '../../platform/notification_service.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -178,28 +179,70 @@ class _SettingsPageState extends State<SettingsPage> {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          FilledButton.icon(
-                            onPressed: () async {
-                              final ok = await UpdateService.openReleaseUrl(
-                                updateInfo.releaseUrl,
-                              );
-                              if (!ok && context.mounted) {
-                                await Clipboard.setData(
-                                  ClipboardData(text: updateInfo.releaseUrl),
+                          if (updateInfo.canInAppUpdate)
+                            FilledButton.icon(
+                              onPressed: () => showInAppUpdateDialog(
+                                context,
+                                updateInfo,
+                              ),
+                              icon: const Icon(
+                                Icons.download_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('立即下载并更新'),
+                            ),
+                          if (updateInfo.canInAppUpdate)
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final ok = await UpdateService.openReleaseUrl(
+                                  updateInfo.releaseUrl,
                                 );
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content:
-                                        Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
-                                  ),
+                                if (!ok && context.mounted) {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: updateInfo.releaseUrl),
+                                  );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        '未能直接打开浏览器，已复制 GitHub 下载链接',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.open_in_new_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('前往 GitHub 下载'),
+                            )
+                          else
+                            FilledButton.icon(
+                              onPressed: () async {
+                                final ok = await UpdateService.openReleaseUrl(
+                                  updateInfo.releaseUrl,
                                 );
-                              }
-                            },
-                            icon:
-                                const Icon(Icons.open_in_new_rounded, size: 16),
-                            label: const Text('前往 GitHub 下载'),
-                          ),
+                                if (!ok && context.mounted) {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: updateInfo.releaseUrl),
+                                  );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        '未能直接打开浏览器，已复制 GitHub 下载链接',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.open_in_new_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('前往 GitHub 下载'),
+                            ),
                           OutlinedButton(
                             onPressed: () async {
                               await Clipboard.setData(
