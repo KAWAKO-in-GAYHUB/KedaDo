@@ -13,6 +13,7 @@ import {
   type UpdateCheckResult,
 } from "../src/updateCheck";
 import {
+  assertEmbeddedFrontendAssets,
   buildLatestManifest,
   escapePowerShellSingleQuoted,
   packageWindowsArtifacts,
@@ -458,7 +459,26 @@ describe("Desktop sidebar and settings layout structure", () => {
       const outDir = join(dir, "out");
       writeFileSync(nsisSrc, "fake-nsis");
       writeFileSync(sigSrc, "fake-signature\n");
-      writeFileSync(binSrc, "fake-exe");
+      writeFileSync(binSrc, "bare-cargo-without-dist");
+
+      // 裸 cargo build 缺少内嵌前端资源时必须拦截
+      expect(() =>
+        assertEmbeddedFrontendAssets(Buffer.from("bare-cargo-without-dist")),
+      ).toThrow(/未内嵌前端静态资源/);
+      expect(() =>
+        packageWindowsArtifacts({
+          version: "0.1.1",
+          nsisSource: nsisSrc,
+          sigSource: sigSrc,
+          binarySource: binSrc,
+          outDir,
+        }),
+      ).toThrow(/未内嵌前端静态资源/);
+
+      writeFileSync(
+        binSrc,
+        "fake-exe index.html quick-add.html widget.html icon.png assets/main-123.js",
+      );
 
       // 缺少安装包时报错
       expect(() =>

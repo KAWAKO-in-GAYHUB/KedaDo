@@ -49,6 +49,25 @@ export function buildLatestManifest({
   };
 }
 
+const REQUIRED_EMBEDDED_MARKERS = [
+  'index.html',
+  'quick-add.html',
+  'widget.html',
+  'icon.png',
+  'assets/main-',
+];
+
+export function assertEmbeddedFrontendAssets(binaryBytes) {
+  const missing = REQUIRED_EMBEDDED_MARKERS.filter(
+    (marker) => !binaryBytes.includes(Buffer.from(marker, 'ascii')),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `主程序未内嵌前端静态资源（缺少 ${missing.join(', ')}）。请使用 npm -w @kedado/desktop run build:windows（tauri build）构建，勿直接运行 cargo build --release`,
+    );
+  }
+}
+
 export function packageWindowsArtifacts({
   version,
   productName = 'KedaDo',
@@ -65,6 +84,7 @@ export function packageWindowsArtifacts({
   if (!existsSync(binarySource)) {
     throw new Error(`找不到桌面端主程序：${binarySource}`);
   }
+  assertEmbeddedFrontendAssets(readFileSync(binarySource));
 
   const stageDir = join(outDir, `_portable_stage_${version}`);
   rmSync(stageDir, { recursive: true, force: true });

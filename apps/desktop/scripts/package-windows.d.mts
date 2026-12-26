@@ -1,4 +1,5 @@
 export function escapePowerShellSingleQuoted(value: string): string;
+export function assertEmbeddedFrontendAssets(binaryBytes: Buffer): void;
 export function buildPortableReadme(productName: string, version: string): string;
 export function buildLatestManifest(options: {
   version: string;
