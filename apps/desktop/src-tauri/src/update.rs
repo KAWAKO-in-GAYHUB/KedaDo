@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::cmp::Ordering;
 use std::time::Duration;
 
+#[cfg(test)]
 const REPO_URL: &str = "https://github.com/KAWAKO-in-GAYHUB/KedaDo";
 const RELEASES_PAGE: &str = "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases";
 const LATEST_RELEASE_API: &str =
@@ -269,5 +270,10 @@ mod tests {
         assert!(!is_allowed_release_url(
             "https://github.com/KAWAKO-in-GAYHUB/KedaDo\n&calc.exe"
         ));
+
+        let acl = include_str!("../permissions/desktop.toml");
+        for cmd in ["app_version", "check_update", "open_release_url"] {
+            assert!(acl.contains(&format!("\"{cmd}\"")), "missing ACL for {cmd}");
+        }
     }
 }
