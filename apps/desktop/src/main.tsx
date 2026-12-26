@@ -42,6 +42,12 @@ import {
 } from "./actions";
 import { Editor } from "./Editor";
 import { TutorialModal } from "./TutorialModal";
+import {
+  AutoUpdateChecker,
+  hasAvailableUpdate,
+  shouldShowUpdatePanel,
+  type UpdateCheckResult,
+} from "./updateCheck";
 import "./style.css";
 
 const nav = [
@@ -145,54 +151,45 @@ function Config({
     </section>
   );
 }
-interface UpdateCheckResult {
-  currentVersion: string;
-  latestVersion: string | null;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  notes: string;
-  status: string;
-}
-
 function UpdateSection({
   version,
+  checking,
+  info,
+  manualChecked,
+  onCheck,
   onError,
 }: {
   version: string;
+  checking: boolean;
+  info: UpdateCheckResult | null;
+  manualChecked: boolean;
+  onCheck: () => void;
   onError: (msg: string) => void;
 }) {
-  const [checking, setChecking] = useState(false);
-  const [info, setInfo] = useState<UpdateCheckResult | null>(null);
-
-  async function check() {
-    setChecking(true);
-    setInfo(null);
-    try {
-      const res = await invoke<UpdateCheckResult>("check_update");
-      setInfo(res);
-    } catch (e) {
-      onError("检查更新失败：" + String(e));
-    } finally {
-      setChecking(false);
-    }
-  }
-
   function openUrl(url: string) {
     invoke("open_release_url", { url }).catch((e) => onError(String(e)));
   }
+
+  const showPanel = shouldShowUpdatePanel(info, manualChecked);
+  const updateAvailable = hasAvailableUpdate(info);
 
   return (
     <section>
       <h3>版本与更新</h3>
       <div className="line update-row">
         <b>当前版本：v{version}</b>
-        <button type="button" disabled={checking} onClick={check}>
+        {updateAvailable && (
+          <span className="version-update-badge">
+            有新版 v{info.latestVersion}
+          </span>
+        )}
+        <button type="button" disabled={checking} onClick={onCheck}>
           {checking ? "检查中…" : "检查更新"}
         </button>
       </div>
-      {info && (
+      {showPanel && (
         <div className="repeat-block" role="status" aria-live="polite">
-          {info.hasUpdate && info.latestVersion ? (
+          {updateAvailable ? (
             <>
               <small>
                 发现新版本：v{info.latestVersion}（当前 v{info.currentVersion}）
@@ -250,7 +247,14 @@ function App() {
     [syncMismatch, setSyncMismatch] = useState(""),
     [editorDirty, setEditorDirty] = useState(false),
     [lastAutoSyncError, setLastAutoSyncError] = useState(""),
-    [version, setVersion] = useState("0.1.0");
+    [version, setVersion] = useState("0.1.1"),
+    [settingsTab, setSettingsTab] = useState<"general" | "appearance">(
+      "general",
+    ),
+    [checkingUpdate, setCheckingUpdate] = useState(false),
+    [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null),
+    [manualUpdateChecked, setManualUpdateChecked] = useState(false);
+  const updateChecker = useRef<AutoUpdateChecker | null>(null);
   const toastRow = useRef<HTMLDivElement>(null);
   const [locate, setLocate] = useState(0);
   useEffect(() => {
@@ -286,6 +290,17 @@ function App() {
         if (v) setVersion(v);
       })
       .catch(() => {});
+    const checker = new AutoUpdateChecker({
+      fetcher: () => invoke<UpdateCheckResult>("check_update"),
+      onState: ({ checking, info, manualChecked }) => {
+        setCheckingUpdate(checking);
+        setUpdateInfo(info);
+        setManualUpdateChecked(manualChecked);
+      },
+      onError: (message) => setMessage(message),
+    });
+    updateChecker.current = checker;
+    checker.start();
     const refresh = () => {
       setClock(Date.now());
       enqueue(reload);
@@ -351,6 +366,8 @@ function App() {
       }
     }, 15000);
     return () => {
+      checker.stop();
+      if (updateChecker.current === checker) updateChecker.current = null;
       clearInterval(interval);
       clearInterval(autoSyncInterval);
       clearTimeout(autoSyncTimer.current);
@@ -449,13 +466,14 @@ function App() {
       setStatus("");
     });
   }
-  function navigate(i: number) {
+  function navigate(i: number, nextSettingsTab?: "general" | "appearance") {
     if (editorDirtyRef.current) {
       setMessage("当前条目有未保存修改，请先点击「保存」或「放弃修改」");
       return;
     }
     after(() => {
       setPage(i);
+      if (nextSettingsTab) setSettingsTab(nextSettingsTab);
       setSelected(undefined);
       setEditorDirty(false);
       setPicked("");
@@ -670,19 +688,18 @@ function App() {
           b.cumulative?.nextMilestone?.daysRemaining ?? Infinity,
         ),
     );
-  const themeControls = (compact: boolean) =>
-    appearance && (
-      <ThemeControls
-        compact={compact}
-        prefs={appearance}
-        change={appearanceChange}
-        mode={(theme) => {
-          invoke("settings", { theme, hour: data.hour }).catch((e) =>
-            setMessage(String(e)),
-          );
-        }}
-      />
-    );
+  const themeControls = appearance && (
+    <ThemeControls
+      prefs={appearance}
+      change={appearanceChange}
+      mode={(theme) => {
+        invoke("settings", { theme, hour: data.hour }).catch((e) =>
+          setMessage(String(e)),
+        );
+      }}
+    />
+  );
+  const updateAvailable = hasAvailableUpdate(updateInfo);
   function row(
     k: Kind,
     item: Item,
@@ -841,7 +858,15 @@ function App() {
           </button>
         ))}
         <footer>
-          {themeControls(true)}
+          <button
+            type="button"
+            className="tutorial-trigger"
+            onClick={() => setTutorialOpen(true)}
+          >
+            <Icon name="help" />
+            使用教程
+          </button>
+          <div className="footer-divider" aria-hidden="true" />
           <small
             className="pill"
             title={lastAutoSyncError ? `最近自动同步异常：${lastAutoSyncError}` : undefined}
@@ -861,15 +886,23 @@ function App() {
             <Icon name="sync" />
             手动同步
           </button>
-          <button
-            type="button"
-            className="tutorial-trigger"
-            onClick={() => setTutorialOpen(true)}
-          >
-            <Icon name="help" />
-            使用教程
-          </button>
-          <small className="version-tag">v{version}</small>
+          <div className="version-row">
+            {updateAvailable ? (
+              <button
+                type="button"
+                className="version-update-btn"
+                title={`发现新版本 v${updateInfo.latestVersion}，点击前往版本与更新`}
+                onClick={() => navigate(5, "general")}
+              >
+                <span>v{version}</span>
+                <span className="version-update-badge">
+                  有新版 v{updateInfo.latestVersion}
+                </span>
+              </button>
+            ) : (
+              <small className="version-tag">v{version}</small>
+            )}
+          </div>
         </footer>
       </nav>
       <main>
@@ -894,17 +927,53 @@ function App() {
         )}
         {page === 5 ? (
           <>
-            {themeControls(false)}
-            <WidgetSettings />
-            <DesktopSettings />
-            <Config
-              data={{ ...data, theme: appearance?.mode || data.theme }}
-              busy={busy}
-              run={run}
-              sync={sync}
-            />
-            <UpdateSection version={version} onError={setMessage} />
-            <McpCenter key={data.url} url={data.url} />
+            <div
+              className="segments settings-tabs"
+              role="tablist"
+              aria-label="设置分类"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsTab === "general"}
+                onClick={() => setSettingsTab("general")}
+              >
+                常规
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsTab === "appearance"}
+                onClick={() => setSettingsTab("appearance")}
+              >
+                外观
+              </button>
+            </div>
+            {settingsTab === "general" ? (
+              <>
+                <UpdateSection
+                  version={version}
+                  checking={checkingUpdate}
+                  info={updateInfo}
+                  manualChecked={manualUpdateChecked}
+                  onCheck={() => void updateChecker.current?.check(false)}
+                  onError={setMessage}
+                />
+                <DesktopSettings />
+                <Config
+                  data={{ ...data, theme: appearance?.mode || data.theme }}
+                  busy={busy}
+                  run={run}
+                  sync={sync}
+                />
+                <McpCenter key={data.url} url={data.url} />
+              </>
+            ) : (
+              <>
+                {themeControls}
+                <WidgetSettings />
+              </>
+            )}
           </>
         ) : (
           <>
@@ -1156,7 +1225,7 @@ function App() {
                 className="link"
                 onClick={() => {
                   setSyncMismatch("");
-                  navigate(5);
+                  navigate(5, "general");
                 }}
               >
                 前往设置

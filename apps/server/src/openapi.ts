@@ -31,7 +31,7 @@ export function buildOpenApiSpec() {
     openapi: '3.1.0',
     info: {
       title: 'KedaDo (刻答清单) API',
-      version: '0.1.0',
+      version: '0.1.1',
       description:
         '跨平台每日待办、非每日待办、公农历纪念日/生日及月视图日历接口，支持手机端增量同步与主流 AI Agent 接入。',
     },

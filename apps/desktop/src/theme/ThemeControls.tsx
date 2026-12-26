@@ -14,9 +14,8 @@ type Props = {
   prefs: Appearance;
   change: (skin: Skin, material: string) => void;
   mode: (mode: Mode) => void;
-  compact?: boolean;
 };
-export function ThemeControls({ prefs: p, change, mode, compact }: Props) {
+export function ThemeControls({ prefs: p, change, mode }: Props) {
   const switches = (
     <div className="segments" role="group" aria-label="外观模式">
       {modes.map(([id, name]) => (
@@ -26,7 +25,7 @@ export function ThemeControls({ prefs: p, change, mode, compact }: Props) {
           title={name}
           onClick={() => mode(id)}
         >
-          {compact && id === "system" ? "自动" : name}
+          {name}
         </button>
       ))}
     </div>
@@ -47,30 +46,19 @@ export function ThemeControls({ prefs: p, change, mode, compact }: Props) {
             <i />
             <i />
           </span>
-          {!compact && (
-            <>
-              <span>
-                <b>{styles[s][0]}</b>
-                <small>
-                  {s === "material_you" && !p.accent
-                    ? "未获取系统强调色，使用莫奈紫蓝"
-                    : styles[s][1]}
-                </small>
-              </span>
-              <span className="radio" aria-hidden="true" />
-            </>
-          )}
+          <span>
+            <b>{styles[s][0]}</b>
+            <small>
+              {s === "material_you" && !p.accent
+                ? "未获取系统强调色，使用莫奈紫蓝"
+                : styles[s][1]}
+            </small>
+          </span>
+          <span className="radio" aria-hidden="true" />
         </button>
       ))}
     </div>
   );
-  if (compact)
-    return (
-      <div className="shortcuts">
-        {cards}
-        {switches}
-      </div>
-    );
   return (
     <section className="theme-card">
       <h3>主题</h3>

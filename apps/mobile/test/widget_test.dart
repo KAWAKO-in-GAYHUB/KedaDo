@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kedado_mobile/core/engines/calendar_engine.dart';
 import 'package:kedado_mobile/core/engines/daily_engine.dart';
@@ -1514,12 +1515,8 @@ void main() {
         );
         await tester.pump();
 
-        // 滚动到底部展示「主题」卡片
-        await tester.scrollUntilVisible(
-          find.text('柔和手账风'),
-          300,
-          scrollable: find.byType(Scrollable).first,
-        );
+        // 主题卡片位于「版本与更新」下方，直接确保「深色」与「柔和手账风」均可见
+        await tester.ensureVisible(find.text('深色'));
         await tester.pump();
 
         expect(find.text('主题'), findsOneWidget);
@@ -1540,6 +1537,11 @@ void main() {
         await tester.runAsync(() async {
           await tester.tap(find.text('深色'));
           await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('柔和手账风'));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
           await tester.tap(find.text('柔和手账风'));
           await Future<void>.delayed(const Duration(milliseconds: 50));
         });
@@ -1551,6 +1553,8 @@ void main() {
         expect(ctx.tokens.canvasBg, AppThemeTokens.softJournalDark.canvasBg);
 
         // 切换 Material You 动态取色
+        await tester.ensureVisible(find.text('Material You 动态取色'));
+        await tester.pumpAndSettle();
         await tester.runAsync(() async {
           await tester.tap(find.text('Material You 动态取色'));
           await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -1956,6 +1960,358 @@ void main() {
         await tester.runAsync(() async {
           store.dispose();
           await db.close();
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    testWidgets('SettingsPage renders cards in order: 版本与更新 -> 主题 -> 云端同步 -> 提醒与防杀后台检查', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_settings_order_');
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(db: db, dynamicSeedLoader: () async => null);
+        await store.loadLocalOnly();
+      });
+
+      try {
+        tester.view.physicalSize = const Size(1080, 4000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: store.lightThemeData,
+            home: SettingsPage(store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final yVersion = tester.getTopLeft(find.text('版本与更新')).dy;
+        final yTheme = tester.getTopLeft(find.text('主题')).dy;
+        final ySync = tester
+            .getTopLeft(find.text('云端同步 & AI Agent 联动（MCP / REST）'))
+            .dy;
+        final yAlarm = tester.getTopLeft(find.text('提醒与防杀后台检查')).dy;
+
+        expect(yVersion, lessThan(yTheme));
+        expect(yTheme, lessThan(ySync));
+        expect(ySync, lessThan(yAlarm));
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    testWidgets('Cold startup update check shows dialog once, does not re-show on resume, and keeps info in Settings', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_auto_update_');
+      var checkCalls = 0;
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => null,
+          updateChecker: ({String? currentVersionOverride}) async {
+            checkCalls++;
+            return const UpdateInfo(
+              currentVersion: '0.1.0',
+              latestVersion: '0.2.0',
+              hasUpdate: true,
+              releaseUrl:
+                  'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0',
+              notes: '修复若干问题并优化设置页面',
+              status: 'ok',
+            );
+          },
+        );
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // 模拟冷启动触发检查更新
+        await tester.runAsync(() async {
+          await store.checkUpdateOnStartup();
+        });
+        await tester.pumpAndSettle();
+
+        expect(checkCalls, 1);
+        expect(find.text('发现新版本 v0.2.0'), findsOneWidget);
+        expect(find.text('当前版本：v0.1.0'), findsOneWidget);
+        expect(find.text('修复若干问题并优化设置页面'), findsOneWidget);
+        expect(find.text('前往 GitHub 下载'), findsOneWidget);
+        expect(find.text('稍后再说'), findsOneWidget);
+
+        // 点击「稍后再说」关闭弹窗
+        await tester.tap(find.text('稍后再说'));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本 v0.2.0'), findsNothing);
+
+        // 模拟退到后台再切回前台（遵循 Flutter 合法生命周期转换），以及再次调用 checkUpdateOnStartup，不应重复弹窗或重复请求
+        for (final state in const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+          await tester.pump();
+        }
+        await tester.runAsync(() async {
+          await store.checkUpdateOnStartup();
+        });
+        await tester.pumpAndSettle();
+        expect(checkCalls, 1);
+        expect(find.text('发现新版本 v0.2.0'), findsNothing);
+
+        // 切换到设置页，顶部「版本与更新」仍直接展示检测到的新版本
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本：v0.2.0（当前 v0.1.0）'), findsOneWidget);
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    testWidgets('Cold startup update check stays silent on error and up-to-date, and Settings manual check never shows contradictory status', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_no_update_');
+      var callIdx = 0;
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        store = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => null,
+          updateChecker: ({String? currentVersionOverride}) async {
+            callIdx++;
+            if (callIdx == 1) {
+              // 冷启动返回已是最新版
+              return const UpdateInfo(
+                currentVersion: '0.1.0',
+                latestVersion: '0.1.0',
+                hasUpdate: false,
+                releaseUrl:
+                    'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases',
+                notes: '',
+                status: 'ok',
+              );
+            }
+            if (callIdx == 2) {
+              // 第一次手动检查网络失败
+              throw Exception('offline');
+            }
+            // 第二次手动检查返回暂未发布
+            return const UpdateInfo(
+              currentVersion: '0.1.0',
+              latestVersion: null,
+              hasUpdate: false,
+              releaseUrl: 'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases',
+              notes: '',
+              status: 'no_release',
+            );
+          },
+        );
+        await store.loadLocalOnly();
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // 冷启动已是最新版 -> 不弹窗
+        await tester.runAsync(() async {
+          await store.checkUpdateOnStartup();
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(store.pendingUpdateAlert, isNull);
+
+        // 切到设置页：静默无更新时不展示“当前已是最新版本”
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('当前已是最新版本'), findsNothing);
+
+        // 手动点击「检查更新」且失败：仅显示错误，绝不矛盾显示“当前已是最新版本”
+        await tester.tap(find.text('检查更新'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('检查更新失败：offline'), findsOneWidget);
+        expect(find.textContaining('当前已是最新版本'), findsNothing);
+
+        // 再次点击「检查更新」且成功返回 no_release：正确展示最新提示
+        await tester.tap(find.text('检查更新'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('检查更新失败'), findsNothing);
+        expect(
+          find.text('当前已是最新版本（GitHub 暂未发布正式版本包）'),
+          findsOneWidget,
+        );
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          if (tmpDir.existsSync()) {
+            tmpDir.deleteSync(recursive: true);
+          }
+        });
+      }
+    });
+
+    testWidgets('Startup update dialog handles offline startup error silently, serializes with sync mismatch, and falls back to clipboard on download', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final tmpDir = Directory.systemTemp.createTempSync('kedado_update_fallback_');
+      final prevOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      late HttpServer server;
+      late LocalDb db;
+      late AppStore store;
+      late AppStore errorStore;
+      await tester.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((req) async {
+          await req.drain<void>();
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(
+            jsonEncode({
+              'cursor': 2,
+              'changes': {
+                'dailyTasks': const <dynamic>[],
+                'dailyTaskLogs': const <dynamic>[],
+                'todos': const <dynamic>[],
+                'specialDays': const <dynamic>[],
+              },
+            }),
+          );
+          await req.response.close();
+        });
+
+        db = await LocalDb.open(customPath: '${tmpDir.path}/test.db');
+        errorStore = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => null,
+          updateChecker: ({String? currentVersionOverride}) async {
+            throw Exception('timeout');
+          },
+        );
+        await errorStore.loadLocalOnly();
+        expect(await errorStore.checkUpdateOnStartup(), isNull);
+        expect(errorStore.pendingUpdateAlert, isNull);
+        errorStore.dispose();
+
+        store = AppStore(
+          db: db,
+          dynamicSeedLoader: () async => null,
+          updateChecker: ({String? currentVersionOverride}) async {
+            return const UpdateInfo(
+              currentVersion: '0.1.0',
+              latestVersion: '0.3.0',
+              hasUpdate: true,
+              releaseUrl:
+                  'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.3.0',
+              notes: '新版更新说明',
+              status: 'ok',
+            );
+          },
+        );
+        await store.loadLocalOnly();
+        await store.saveSyncSettings(
+          serverUrl: 'http://127.0.0.1:${server.port}',
+          apiKey: 'k',
+          dayRolloverHour: 0,
+        );
+      });
+
+      try {
+        await tester.pumpWidget(KedaDoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // 同时触发服务端版本不匹配与冷启动新版本，验证互斥串行弹窗
+        await tester.runAsync(() async {
+          await store.syncNow();
+          await store.checkUpdateOnStartup();
+        });
+        await tester.pumpAndSettle();
+
+        // 先显示同步版本不匹配弹窗
+        expect(find.text('同步已暂停：服务端版本不匹配'), findsOneWidget);
+        expect(find.text('发现新版本 v0.3.0'), findsNothing);
+
+        // 关闭同步不匹配弹窗后，自动串行弹出新版本弹窗
+        await tester.tap(find.text('我知道了'));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本 v0.3.0'), findsOneWidget);
+
+        // 点击「前往 GitHub 下载」（测试环境无法唤起外部浏览器，回退复制链接并提示 SnackBar）
+        String? copiedText;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map)['text'] as String?;
+            }
+            return null;
+          },
+        );
+        addTearDown(() {
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          );
+        });
+        await tester.runAsync(() async {
+          await tester.tap(find.text('前往 GitHub 下载'));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本 v0.3.0'), findsNothing);
+        expect(
+          copiedText,
+          'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.3.0',
+        );
+        expect(
+          find.text('未能直接打开浏览器，已复制 GitHub 下载链接'),
+          findsAtLeastNWidgets(1),
+        );
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+          await server.close(force: true);
+          HttpOverrides.global = prevOverrides;
           if (tmpDir.existsSync()) {
             tmpDir.deleteSync(recursive: true);
           }

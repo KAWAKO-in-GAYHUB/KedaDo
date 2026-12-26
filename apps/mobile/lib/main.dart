@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart' show GlobalCupertinoLocalizations;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
+import 'core/theme/app_theme_tokens.dart';
 import 'core/utils/date_utils.dart';
 import 'data/app_store.dart';
 import 'data/local_db.dart';
+import 'data/update_service.dart';
 import 'features/calendar/calendar_page.dart';
 import 'features/daily/daily_page.dart';
 import 'features/settings/settings_page.dart';
@@ -67,6 +70,7 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   StreamSubscription<Uri?>? _widgetSub;
   Timer? _foregroundTimer;
   bool _showingMismatchDialog = false;
+  bool _showingUpdateDialog = false;
 
   @override
   void initState() {
@@ -79,41 +83,139 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   }
 
   void _onStoreChanged() {
+    if (!mounted) return;
     final msg = widget.store.syncMismatchMessage;
-    if (msg == null || _showingMismatchDialog || !mounted) return;
-    _showingMismatchDialog = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) {
-        _showingMismatchDialog = false;
-        return;
-      }
-      try {
-        await showDialog<void>(
-          context: context,
-          barrierDismissible: true,
-          builder: (ctx) => AlertDialog(
-            title: const Text('同步已暂停：服务端版本不匹配'),
-            content: Text(msg),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  setState(() => _tabIndex = 4);
-                },
-                child: const Text('前往设置'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('我知道了'),
-              ),
-            ],
-          ),
-        );
-      } finally {
-        widget.store.clearSyncMismatchAlert();
-        _showingMismatchDialog = false;
-      }
-    });
+    if (msg != null && !_showingMismatchDialog && !_showingUpdateDialog) {
+      _showingMismatchDialog = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          _showingMismatchDialog = false;
+          return;
+        }
+        try {
+          await showDialog<void>(
+            context: context,
+            barrierDismissible: true,
+            builder: (ctx) => AlertDialog(
+              title: const Text('同步已暂停：服务端版本不匹配'),
+              content: Text(msg),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    setState(() => _tabIndex = 4);
+                  },
+                  child: const Text('前往设置'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('我知道了'),
+                ),
+              ],
+            ),
+          );
+        } finally {
+          widget.store.clearSyncMismatchAlert();
+          _showingMismatchDialog = false;
+          _onStoreChanged();
+        }
+      });
+      return;
+    }
+
+    final update = widget.store.pendingUpdateAlert;
+    if (update != null &&
+        update.hasUpdate &&
+        update.latestVersion != null &&
+        !_showingUpdateDialog &&
+        !_showingMismatchDialog) {
+      _showingUpdateDialog = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          _showingUpdateDialog = false;
+          return;
+        }
+        try {
+          await showDialog<void>(
+            context: context,
+            barrierDismissible: true,
+            builder: (ctx) {
+              final tokens = ctx.tokens;
+              return AlertDialog(
+                title: Text('发现新版本 v${update.latestVersion}'),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '当前版本：v${update.currentVersion}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                      if (update.notes.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          constraints: const BoxConstraints(maxHeight: 200),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: tokens.surfaceSubtleBg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: SingleChildScrollView(
+                            child: Text(
+                              update.notes,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.45,
+                                color: tokens.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('稍后再说'),
+                  ),
+                  FilledButton(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      final ok = await UpdateService.openReleaseUrl(
+                        update.releaseUrl,
+                      );
+                      if (!ok && mounted) {
+                        await Clipboard.setData(
+                          ClipboardData(text: update.releaseUrl),
+                        );
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('未能直接打开浏览器，已复制 GitHub 下载链接'),
+                          ),
+                        );
+                      }
+                    },
+                    child: const Text('前往 GitHub 下载'),
+                  ),
+                ],
+              );
+            },
+          );
+        } finally {
+          widget.store.clearPendingUpdateAlert();
+          _showingUpdateDialog = false;
+          _onStoreChanged();
+        }
+      });
+    }
   }
 
   void _startForegroundTimer() {

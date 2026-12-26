@@ -149,7 +149,7 @@ export function createKedaDoApp(options: AppOptions): Hono {
     c.json({
       ok: true,
       service: 'kedado-server',
-      version: '0.1.0',
+      version: '0.1.1',
       timestamp: Date.now(),
     }),
   );

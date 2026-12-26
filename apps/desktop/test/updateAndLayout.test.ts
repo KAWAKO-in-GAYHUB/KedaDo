@@ -1,0 +1,318 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import {
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
+  AutoUpdateChecker,
+  hasAvailableUpdate,
+  shouldShowUpdatePanel,
+  type UpdateCheckResult,
+} from "../src/updateCheck";
+
+const noUpdateResult: UpdateCheckResult = {
+  currentVersion: "0.1.0",
+  latestVersion: "0.1.0",
+  hasUpdate: false,
+  releaseUrl: "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases",
+  notes: "",
+  status: "ok",
+};
+
+const hasUpdateResult: UpdateCheckResult = {
+  currentVersion: "0.1.0",
+  latestVersion: "0.2.0",
+  hasUpdate: true,
+  releaseUrl: "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/tag/v0.2.0",
+  notes: "- 新增设置子页\n- 优化自动更新",
+  status: "ok",
+};
+
+describe("AutoUpdateChecker", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("checks immediately on start and repeats every 12 hours", async () => {
+    vi.useFakeTimers();
+    expect(AUTO_UPDATE_CHECK_INTERVAL_MS).toBe(12 * 60 * 60 * 1000);
+
+    const fetcher = vi
+      .fn<() => Promise<UpdateCheckResult>>()
+      .mockResolvedValueOnce(noUpdateResult)
+      .mockResolvedValueOnce(hasUpdateResult);
+    const states: Array<{
+      checking: boolean;
+      info: UpdateCheckResult | null;
+      manualChecked: boolean;
+    }> = [];
+    const onError = vi.fn();
+
+    const checker = new AutoUpdateChecker({
+      fetcher,
+      onState: (s) => states.push(s),
+      onError,
+    });
+
+    checker.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toEqual({
+      checking: false,
+      info: noUpdateResult,
+      manualChecked: false,
+    });
+    expect(shouldShowUpdatePanel(states.at(-1)!.info, false)).toBe(false);
+    expect(hasAvailableUpdate(states.at(-1)!.info)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(states.at(-1)).toEqual({
+      checking: false,
+      info: hasUpdateResult,
+      manualChecked: false,
+    });
+    expect(hasAvailableUpdate(states.at(-1)!.info)).toBe(true);
+    expect(shouldShowUpdatePanel(states.at(-1)!.info, false)).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+
+    checker.stop();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS * 2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps known update badge stable during manual re-check and error, and swallows silent errors", async () => {
+    const fetcher = vi
+      .fn<() => Promise<UpdateCheckResult>>()
+      .mockResolvedValueOnce(hasUpdateResult)
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockRejectedValueOnce(new Error("timeout"));
+    const onState = vi.fn();
+    const onError = vi.fn();
+
+    const checker = new AutoUpdateChecker({ fetcher, onState, onError });
+    await checker.check(true);
+    expect(onState).toHaveBeenLastCalledWith({
+      checking: false,
+      info: hasUpdateResult,
+      manualChecked: false,
+    });
+
+    await checker.check(true);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onState).toHaveBeenCalledTimes(1);
+
+    await checker.check(false);
+    expect(onState).toHaveBeenNthCalledWith(2, {
+      checking: true,
+      info: hasUpdateResult,
+      manualChecked: false,
+    });
+    expect(onError).toHaveBeenCalledWith("检查更新失败：Error: timeout");
+    expect(onState).toHaveBeenLastCalledWith({
+      checking: false,
+      info: hasUpdateResult,
+      manualChecked: false,
+    });
+    expect(hasAvailableUpdate(onState.mock.calls.at(-1)![0].info)).toBe(true);
+  });
+
+  it("does not show stale up-to-date panel when manual check fails after a silent up-to-date check", async () => {
+    const fetcher = vi
+      .fn<() => Promise<UpdateCheckResult>>()
+      .mockResolvedValueOnce(noUpdateResult)
+      .mockRejectedValueOnce(new Error("offline"));
+    const states: Array<{
+      checking: boolean;
+      info: UpdateCheckResult | null;
+      manualChecked: boolean;
+    }> = [];
+    const onError = vi.fn();
+
+    const checker = new AutoUpdateChecker({
+      fetcher,
+      onState: (s) => states.push(s),
+      onError,
+    });
+
+    await checker.check(true);
+    expect(shouldShowUpdatePanel(states.at(-1)!.info, states.at(-1)!.manualChecked)).toBe(false);
+
+    await checker.check(false);
+    expect(onError).toHaveBeenCalledWith("检查更新失败：Error: offline");
+    const last = states.at(-1)!;
+    expect(last).toEqual({
+      checking: false,
+      info: null,
+      manualChecked: false,
+    });
+    expect(shouldShowUpdatePanel(last.info, last.manualChecked)).toBe(false);
+  });
+
+  it("upgrades an in-flight silent check on manual click for both resolve and reject", async () => {
+    let resolveFetch!: (res: UpdateCheckResult) => void;
+    const fetcher1 = vi.fn(
+      () =>
+        new Promise<UpdateCheckResult>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    const states1: Array<{
+      checking: boolean;
+      info: UpdateCheckResult | null;
+      manualChecked: boolean;
+    }> = [];
+    const onError1 = vi.fn();
+
+    const checker1 = new AutoUpdateChecker({
+      fetcher: fetcher1,
+      onState: (s) => states1.push(s),
+      onError: onError1,
+    });
+
+    const p1 = checker1.check(true);
+    const p2 = checker1.check(false);
+    expect(fetcher1).toHaveBeenCalledTimes(1);
+    expect(states1[0]).toEqual({
+      checking: true,
+      info: null,
+      manualChecked: false,
+    });
+
+    resolveFetch(noUpdateResult);
+    await Promise.all([p1, p2]);
+    expect(states1.at(-1)).toEqual({
+      checking: false,
+      info: noUpdateResult,
+      manualChecked: true,
+    });
+    expect(shouldShowUpdatePanel(noUpdateResult, true)).toBe(true);
+    expect(onError1).not.toHaveBeenCalled();
+
+    let rejectFetch!: (err: Error) => void;
+    const fetcher2 = vi.fn(
+      () =>
+        new Promise<UpdateCheckResult>((_, reject) => {
+          rejectFetch = reject;
+        }),
+    );
+    const states2: Array<{
+      checking: boolean;
+      info: UpdateCheckResult | null;
+      manualChecked: boolean;
+    }> = [];
+    const onError2 = vi.fn();
+    const checker2 = new AutoUpdateChecker({
+      fetcher: fetcher2,
+      onState: (s) => states2.push(s),
+      onError: onError2,
+    });
+
+    const p3 = checker2.check(true);
+    const p4 = checker2.check(false);
+    rejectFetch(new Error("rate limited"));
+    await Promise.all([p3, p4]);
+    expect(onError2).toHaveBeenCalledWith("检查更新失败：Error: rate limited");
+    expect(shouldShowUpdatePanel(states2.at(-1)!.info, states2.at(-1)!.manualChecked)).toBe(false);
+  });
+
+  it("ignores in-flight resolve and reject after stop()", async () => {
+    let resolveFetch!: (res: UpdateCheckResult) => void;
+    const onState1 = vi.fn();
+    const onError1 = vi.fn();
+    const c1 = new AutoUpdateChecker({
+      fetcher: () =>
+        new Promise<UpdateCheckResult>((resolve) => {
+          resolveFetch = resolve;
+        }),
+      onState: onState1,
+      onError: onError1,
+    });
+    const p1 = c1.check(true);
+    c1.stop();
+    resolveFetch(hasUpdateResult);
+    await p1;
+    expect(onState1).not.toHaveBeenCalled();
+    expect(onError1).not.toHaveBeenCalled();
+
+    let rejectFetch!: (err: Error) => void;
+    const onState2 = vi.fn();
+    const onError2 = vi.fn();
+    const c2 = new AutoUpdateChecker({
+      fetcher: () =>
+        new Promise<UpdateCheckResult>((_, reject) => {
+          rejectFetch = reject;
+        }),
+      onState: onState2,
+      onError: onError2,
+    });
+    const p2 = c2.check(false);
+    onState2.mockClear();
+    c2.stop();
+    rejectFetch(new Error("aborted"));
+    await p2;
+    expect(onState2).not.toHaveBeenCalled();
+    expect(onError2).not.toHaveBeenCalled();
+  });
+});
+
+describe("Desktop sidebar and settings layout structure", () => {
+  const mainSrc = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const themeSrc = readFileSync(
+    new URL("../src/theme/ThemeControls.tsx", import.meta.url),
+    "utf8",
+  );
+
+  it("places 使用教程 above the footer divider and removes sidebar theme controls", () => {
+    const footerBlock = mainSrc.split("<footer>")[1].split("</footer>")[0];
+    expect(footerBlock).not.toContain("themeControls");
+    expect(footerBlock).not.toContain("ThemeControls");
+    expect(themeSrc).not.toContain("shortcuts");
+
+    const tutorialIdx = footerBlock.indexOf('className="tutorial-trigger"');
+    const dividerIdx = footerBlock.indexOf('className="footer-divider"');
+    const pillIdx = footerBlock.indexOf('className="pill"');
+    const syncBtnIdx = footerBlock.indexOf("手动同步");
+    const versionIdx = footerBlock.indexOf('className="version-row"');
+
+    expect(tutorialIdx).toBeGreaterThan(-1);
+    expect(dividerIdx).toBeGreaterThan(tutorialIdx);
+    expect(pillIdx).toBeGreaterThan(dividerIdx);
+    expect(syncBtnIdx).toBeGreaterThan(pillIdx);
+    expect(versionIdx).toBeGreaterThan(syncBtnIdx);
+    expect(footerBlock).toContain('navigate(5, "general")');
+    expect(cssSrc).toContain("button.version-update-btn:hover:not(:disabled)");
+  });
+
+  it("splits settings into 常规 and 外观 subpages with valid ARIA and requested ordering", () => {
+    const settingsBlock = mainSrc
+      .split("{page === 5 ? (")[1]
+      .split("{page === 4 && calendar}")[0];
+    const tablistBlock = settingsBlock
+      .split('role="tablist"')[1]
+      .split("</div>")[0];
+    expect(tablistBlock).toMatch(/role="tab"[\s\S]*?>\s*常规\s*<\/button>/);
+    expect(tablistBlock).toMatch(/role="tab"[\s\S]*?>\s*外观\s*<\/button>/);
+    expect(tablistBlock).not.toContain("aria-pressed");
+    expect(cssSrc).toContain('.segments button[aria-selected="true"]');
+
+    const parts = settingsBlock
+      .split('{settingsTab === "general" ? (')[1]
+      .split(") : (");
+    const generalBlock = parts[0];
+    const appearanceBlock = parts[1];
+
+    const uIdx = generalBlock.indexOf("<UpdateSection");
+    const dIdx = generalBlock.indexOf("<DesktopSettings");
+    const cIdx = generalBlock.indexOf("<Config");
+    const mIdx = generalBlock.indexOf("<McpCenter");
+    expect(uIdx).toBeGreaterThan(-1);
+    expect(dIdx).toBeGreaterThan(uIdx);
+    expect(cIdx).toBeGreaterThan(dIdx);
+    expect(mIdx).toBeGreaterThan(cIdx);
+
+    const tIdx = appearanceBlock.indexOf("{themeControls}");
+    const wIdx = appearanceBlock.indexOf("<WidgetSettings");
+    expect(tIdx).toBeGreaterThan(-1);
+    expect(wIdx).toBeGreaterThan(tIdx);
+  });
+});

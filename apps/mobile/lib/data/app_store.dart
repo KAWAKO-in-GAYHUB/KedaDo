@@ -16,15 +16,22 @@ import '../platform/notification_service.dart';
 import '../platform/widget_bridge_service.dart';
 import 'local_db.dart';
 import 'sync_service.dart';
+import 'update_service.dart';
+
+typedef UpdateCheckerFn = Future<UpdateInfo> Function({
+  String? currentVersionOverride,
+});
 
 class AppStore extends ChangeNotifier {
   AppStore({
     required this.db,
     SyncService? syncService,
     Future<Color?> Function()? dynamicSeedLoader,
+    UpdateCheckerFn? updateChecker,
   })  : _syncService = syncService ?? SyncService(),
         _dynamicSeedLoader = dynamicSeedLoader ??
-            DynamicThemeService.instance.loadSystemDynamicSeedColor;
+            DynamicThemeService.instance.loadSystemDynamicSeedColor,
+        _updateChecker = updateChecker ?? UpdateService.checkForUpdate;
 
   static const String _kThemeStyleKey = 'kedado_theme_style';
   static const String _kBrightnessModeKey = 'kedado_brightness_mode';
@@ -32,6 +39,7 @@ class AppStore extends ChangeNotifier {
   final LocalDb db;
   final SyncService _syncService;
   final Future<Color?> Function() _dynamicSeedLoader;
+  final UpdateCheckerFn _updateChecker;
   final Uuid _uuid = const Uuid();
   Timer? _autoSyncDebounce;
   int _lastWriteTs = 0;
@@ -129,9 +137,26 @@ class AppStore extends ChangeNotifier {
   bool _syncPausedByMismatch = false;
   bool get isSyncPausedByMismatch => _syncPausedByMismatch;
 
+  UpdateInfo? _updateInfo;
+  UpdateInfo? get updateInfo => _updateInfo;
+
+  UpdateInfo? _pendingUpdateAlert;
+  UpdateInfo? get pendingUpdateAlert => _pendingUpdateAlert;
+
+  bool _startupUpdateChecked = false;
+  int _updateCheckEpoch = 0;
+  bool _manualUpdateRequested = false;
+  bool _disposed = false;
+
   void clearSyncMismatchAlert() {
-    if (_syncMismatchMessage == null) return;
+    if (_disposed || _syncMismatchMessage == null) return;
     _syncMismatchMessage = null;
+    notifyListeners();
+  }
+
+  void clearPendingUpdateAlert() {
+    if (_disposed || _pendingUpdateAlert == null) return;
+    _pendingUpdateAlert = null;
     notifyListeners();
   }
 
@@ -181,6 +206,7 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _autoSyncDebounce?.cancel();
     super.dispose();
   }
@@ -394,8 +420,47 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  /// 首屏渲染后再在后台异步初始化闹钟、桌面小组件与首次云端同步
+  /// 冷启动自动静默检查更新（每次冷启动仅执行一次，网络失败静默忽略）
+  Future<UpdateInfo?> checkUpdateOnStartup() async {
+    if (_startupUpdateChecked || _disposed) return _updateInfo;
+    _startupUpdateChecked = true;
+    final epoch = ++_updateCheckEpoch;
+    try {
+      final info = await _updateChecker();
+      if (_disposed || epoch != _updateCheckEpoch) return _updateInfo;
+      _updateInfo = info;
+      if (!_manualUpdateRequested &&
+          info.hasUpdate &&
+          info.latestVersion != null) {
+        _pendingUpdateAlert = info;
+      }
+      notifyListeners();
+      return info;
+    } catch (e) {
+      debugPrint('[KedaDo] Startup update check skipped: $e');
+      return null;
+    }
+  }
+
+  /// 设置页手动检查更新（同步更新缓存供界面展示，错误抛给调用方提示）
+  Future<UpdateInfo> checkForUpdateManual({
+    String? currentVersionOverride,
+  }) async {
+    _manualUpdateRequested = true;
+    final epoch = ++_updateCheckEpoch;
+    final info = await _updateChecker(
+      currentVersionOverride: currentVersionOverride,
+    );
+    if (!_disposed && epoch == _updateCheckEpoch) {
+      _updateInfo = info;
+      notifyListeners();
+    }
+    return info;
+  }
+
+  /// 首屏渲染后再在后台异步初始化闹钟、桌面小组件、首次云端同步与启动更新检查
   Future<void> initializeBackgroundServices() async {
+    unawaited(checkUpdateOnStartup());
     try {
       await _refreshPlatformSideEffects(forceVerifySystemPending: true);
     } catch (e) {

@@ -29,7 +29,7 @@ function jsonResult(data: unknown) {
 export function createKedaDoMcpServer(repo: KedaDoRepository): McpServer {
   const server = new McpServer({
     name: 'kedado-mcp',
-    version: '0.1.0',
+    version: '0.1.1',
   });
 
   // 1. 今日总览（面向 LLM 最常用的入口，一次查齐所有当日上下文）

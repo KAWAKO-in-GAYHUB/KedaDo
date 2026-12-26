@@ -1,7 +1,7 @@
 name: kedado_mobile
 description: "刻答清单 (KedaDo) - 跨平台每日待办、纪念日生日与 AI Agent 联动客户端"
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.1.1+2
 
 environment:
   sdk: ^3.14.4
