@@ -77,6 +77,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 children: [
                   Row(
                     children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.asset(
+                          'assets/images/app_icon.png',
+                          width: 40,
+                          height: 40,
+                          fit: BoxFit.cover,
+                          semanticLabel: '刻答清单图标',
+                        ),
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,

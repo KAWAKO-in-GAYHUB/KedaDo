@@ -4,21 +4,7 @@ import { build } from "esbuild";
 import sharp from "sharp";
 import { fileURLToPath } from "node:url";
 process.chdir(fileURLToPath(new URL(".", import.meta.url)));
-const svg = await readFile("../public/icon.svg", "utf8");
-const component = svg
-  .replace(
-    'width="108" height="108"',
-    'className="brand-icon" aria-hidden="true"',
-  )
-  .replaceAll("stroke-width", "strokeWidth")
-  .replaceAll("stroke-linecap", "strokeLinecap")
-  .replaceAll("stroke-linejoin", "strokeLinejoin");
-await writeFile(
-  "../src/BrandIcon.tsx",
-  "// Generated from public/icon.svg by scripts/generate.mjs\nexport function BrandIcon(){return (" +
-    component +
-    ")}\n",
-);
+const sourcePng = await readFile("../public/icon.png");
 const sizes = [256, 128, 64, 48, 32, 24, 16];
 const header = Buffer.alloc(6 + sizes.length * 16);
 header.writeUInt16LE(1, 2);
@@ -26,11 +12,14 @@ header.writeUInt16LE(sizes.length, 4);
 const chunks = [header];
 let offset = header.length;
 for (const [i, n] of sizes.entries()) {
-  const png = await sharp(Buffer.from(svg), { density: 1440 })
-    .resize(n, n, { kernel: "lanczos3" })
-    .ensureAlpha()
-    .png()
-    .toBuffer();
+  const png =
+    n === 256
+      ? sourcePng
+      : await sharp(sourcePng)
+          .resize(n, n, { kernel: "lanczos3" })
+          .ensureAlpha()
+          .png()
+          .toBuffer();
   if (n === 256) await writeFile("../src-tauri/icons/icon.png", png);
   const pos = 6 + i * 16;
   header[pos] = header[pos + 1] = n % 256;

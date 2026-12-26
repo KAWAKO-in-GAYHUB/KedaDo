@@ -92,6 +92,7 @@ small {
 .brand-icon {
   width: 34px;
   height: 34px;
+  object-fit: contain;
 }
 [data-tone="overdue"] {
   --ink: var(--overdue);

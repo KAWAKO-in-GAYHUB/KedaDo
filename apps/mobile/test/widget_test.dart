@@ -2940,6 +2940,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('立即下载并更新'), findsOneWidget);
         expect(find.text('前往 GitHub 下载'), findsOneWidget);
+        expect(find.bySemanticsLabel('刻答清单图标'), findsOneWidget);
+        final iconImages = tester
+            .widgetList<Image>(find.byType(Image))
+            .where(
+              (img) =>
+                  img.image is AssetImage &&
+                  (img.image as AssetImage).assetName ==
+                      'assets/images/app_icon.png',
+            );
+        expect(iconImages, hasLength(1));
       } finally {
         await tester.runAsync(() async {
           store.dispose();
@@ -2970,6 +2980,61 @@ void main() {
       expect(mainKt, contains('segments.none { it == "." || it == ".." }'));
       expect(mainKt, contains('SHA256_REGEX'));
       expect(mainKt, contains('FALLBACK_VERSION = "0.1.1"'));
+
+      // 验证新版主图标资源在 Adaptive Icon、5 档 mipmap 与 Flutter 资产中均已配置齐全且宽高合法
+      void expectPngSize(String relPath, int expectedPx) {
+        final bytes = File(relPath).readAsBytesSync();
+        expect(bytes.length, greaterThan(24), reason: relPath);
+        expect(
+          bytes.sublist(0, 8),
+          equals(const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+          reason: '$relPath PNG header',
+        );
+        final bd = ByteData.sublistView(Uint8List.fromList(bytes));
+        expect(bd.getUint32(16), expectedPx, reason: '$relPath width');
+        expect(bd.getUint32(20), expectedPx, reason: '$relPath height');
+      }
+
+      final adaptiveXml = File(
+        'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+      ).readAsStringSync();
+      final bgXml = File(
+        'android/app/src/main/res/drawable/ic_launcher_background.xml',
+      ).readAsStringSync();
+      final pubspecYaml = File('pubspec.yaml').readAsStringSync();
+      expect(adaptiveXml, contains('@mipmap/ic_launcher_foreground'));
+      expect(bgXml, contains('#F8F4E8'));
+      expect(pubspecYaml, contains('assets/images/app_icon.png'));
+      expect(
+        File('android/app/src/main/res/drawable/ic_launcher_foreground.xml')
+            .existsSync(),
+        isFalse,
+      );
+      const legacyPx = {
+        'mdpi': 48,
+        'hdpi': 72,
+        'xhdpi': 96,
+        'xxhdpi': 144,
+        'xxxhdpi': 192,
+      };
+      const adaptivePx = {
+        'mdpi': 108,
+        'hdpi': 162,
+        'xhdpi': 216,
+        'xxhdpi': 324,
+        'xxxhdpi': 432,
+      };
+      for (final d in legacyPx.keys) {
+        expectPngSize(
+          'android/app/src/main/res/mipmap-$d/ic_launcher.png',
+          legacyPx[d]!,
+        );
+        expectPngSize(
+          'android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png',
+          adaptivePx[d]!,
+        );
+      }
+      expectPngSize('assets/images/app_icon.png', 256);
     });
   });
 }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { inflateSync, crc32 } from "node:zlib";
 import { brightness, colorKeys, skins, tokens } from "../src/theme/tokens";
 const read = (path: string) =>
@@ -119,25 +119,41 @@ it("keeps all TSX and HTML free of inline styling", () => {
   }
   for (const page of ["index", "widget", "quick-add"]) {
     const html = read("../" + page + ".html");
-    expect(html).toContain('href="/icon.svg"');
+    expect(html).toContain('href="/icon.png"');
     expect(html).not.toMatch(/\bstyle\s*=/);
   }
   expect(
     JSON.parse(read("../src-tauri/tauri.conf.json")).app.security.csp,
   ).toContain("style-src 'self';");
 });
-it("uses the mobile vector paths in both brand assets", () => {
-  const xml = read(
-    "../../mobile/android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+it("uses unified new brand icon PNG across desktop UI, Tauri icon, and mobile app", () => {
+  expect(existsSync(new URL("../public/icon.svg", import.meta.url))).toBe(
+    false,
   );
-  const paths = [...xml.matchAll(/android:pathData="([^"]+)"/g)];
-  expect(paths).toHaveLength(5);
-  for (const file of ["../public/icon.svg", "../src/BrandIcon.tsx"]) {
-    const svg = read(file);
-    for (const [, path] of paths) expect(svg).toContain(path);
-    expect(svg).toContain("#2563EB");
-    expect(svg).toContain("#DBEAFE");
-  }
+  const brandTsx = read("../src/BrandIcon.tsx");
+  expect(brandTsx).toContain('src="/icon.png"');
+  expect(brandTsx).toContain('className="brand-icon"');
+  const publicPng = readFileSync(
+    new URL("../public/icon.png", import.meta.url),
+  );
+  const tauriPng = readFileSync(
+    new URL("../src-tauri/icons/icon.png", import.meta.url),
+  );
+  const mobilePng = readFileSync(
+    new URL("../../mobile/assets/images/app_icon.png", import.meta.url),
+  );
+  expect(publicPng.equals(tauriPng)).toBe(true);
+  expect(publicPng.equals(mobilePng)).toBe(true);
+  const tauriIco = readFileSync(
+    new URL("../src-tauri/icons/icon.ico", import.meta.url),
+  );
+  const mobileWinIco = readFileSync(
+    new URL(
+      "../../mobile/windows/runner/resources/app_icon.ico",
+      import.meta.url,
+    ),
+  );
+  expect(tauriIco.equals(mobileWinIco)).toBe(true);
 });
 it("contains seven decodable RGBA PNG frames with valid offsets and checksums", () => {
   const ico = readFileSync(
