@@ -23,6 +23,16 @@ docker compose up -d --build
 
 > **数据卷与升级说明**：`docker-compose.yml` 默认使用 Docker 命名卷 `kedado_data:/app/data`（自动匹配容器内非 root `node` 用户权限）。若你此前使用旧版宿主机绑定挂载 `./data`，升级前请先 `docker compose down` 备份 `./data/kedado.db`，然后选择继续在 `docker-compose.yml` 中使用 `- ./data:/app/data`（Linux 上先执行 `chown -R 1000:1000 ./data`），或将备份复制到 `kedado_data` 卷后再启动。
 
+#### 后续无损升级（推荐）
+
+仓库根目录内置了 [`update.sh`](./update.sh) 一键升级脚本，会自动拉取最新代码、重新构建镜像并重启容器，完整保留 `.env` 配置（API Key）与 `kedado_data` 历史数据（服务启动时自动幂等补齐数据库新字段）：
+
+```bash
+bash /path/to/KedaDo/update.sh
+```
+
+> **1Panel 用户提示**：直接打开 1Panel「终端」执行 `bash /opt/1panel/apps/kedado/update.sh` 即可；也可以在 1Panel「计划任务」中新建一条「Shell 脚本」任务填入该命令，后续更新在网页上点一次「执行」即可完成（请勿仅使用编排页的「重启」，因为重启不会重新构建本地镜像）。
+
 验证服务：
 
 ```bash
@@ -43,7 +53,7 @@ npx wrangler secret put KEDADO_API_KEY
 npx wrangler deploy
 ```
 
-> **D1 迁移说明**：正式迁移按顺序包含 `0001_init.sql`（基础表）、`0002_sync_seq.sql`（新增同步游标与日志规范化）、`0003_sanitize_legacy_dates.sql`（历史非法日期清洗并推进游标）。若你此前曾部署过内测中间版本（其 `0001_init.sql` 已提前包含 `sync_seq` 列），升级时请勿重复执行 `0002_sync_seq.sql`，直接单独执行 `0003_sanitize_legacy_dates.sql`（或在 D1 `d1_migrations` 中跳过 `0002_sync_seq.sql` 后继续 apply）。
+> **D1 迁移说明**：正式迁移按顺序包含 `0001_init.sql`（基础表）、`0002_sync_seq.sql`（新增同步游标与日志规范化）、`0003_sanitize_legacy_dates.sql`（历史非法日期清洗并推进游标）、`0004_daily_task_repeat.sql`（每日清单自定义重复规则字段）。若你此前曾部署过内测中间版本（其 `0001_init.sql` 已提前包含 `sync_seq` 列），升级时请勿重复执行 `0002_sync_seq.sql`，直接按序执行后续迁移即可。
 
 ### 本地开发与测试（Node.js >= 22.13 / 推荐 Node 24）
 
