@@ -4,6 +4,10 @@
 
 Self-hosted, AI-native Todo & Calendar (TickTick alternative) with daily rollover tasks, Gregorian/Lunar anniversaries, Chinese holiday calendar, and native MCP / OpenAPI integration.
 
+<p align="center">
+  <img src="./docs/images/showcase/hero-showcase.png" alt="KedaDo Windows Desktop Dashboard, Quick-Add Popup, Floating Widget & Android 4x4 Calendar Widget Overview" width="100%" />
+</p>
+
 ## Core Features
 
 - **Daily Todo List (TickTick-style overdue rollover & custom repeat)**: Supports **4 repeat rules**—daily (default), workdays (automatically skipping Mainland China statutory holidays while including adjusted working weekends), custom days of the week, and specific days of the month. Unfinished items from previous days surface as a single overdue task the next day; checking it off logs completion and immediately refreshes today's or the next scheduled occurrence.
@@ -16,6 +20,37 @@ Self-hosted, AI-native Todo & Calendar (TickTick alternative) with daily rollove
   - **Windows Desktop Client (Tauri 2 + React)**: Offline-first local SQLite with two-way cloud sync, silent tray autostart, global hotkey quick-add popup, floating desktop widget (Today / Month views), and Windows Mica / Acrylic window materials.
   - **Appearance & Updates**: Both clients support Light / Dark / System modes, **3 built-in visual themes** (Minimalist, Material You dynamic color, Soft Journal), interactive onboarding tutorials, and automatic GitHub Releases update checks.
 - **Dual-Mode Lightweight Deployment**: Defaults to self-hosted **Docker + SQLite (WAL)**, while retaining **Cloudflare Workers + D1** deployment configuration in the same repository.
+
+## Screenshots & Interactive Demos
+
+### AI-Native MCP Workflow
+
+Create and schedule reminders naturally from any MCP / OpenAPI-compatible AI client (DeepSeek, Antigravity, Codex, etc.), synced instantaneously across Windows Desktop and Android:
+
+<p align="center">
+  <img src="./docs/images/showcase/mcp-workflow.png" alt="Creating a KedaDo reminder via MCP inside an AI chat client alongside the built-in Desktop AI / MCP Center" width="100%" />
+</p>
+
+### Interactive Highlights (Overdue Rollover & Multi-Theme Switching)
+
+<table>
+  <tr>
+    <td align="center" width="72%">
+      <img src="./docs/images/showcase/demo-rollover.gif" alt="Checking off an overdue daily task on Windows Desktop logs completion and immediately refreshes today's occurrence" width="100%" /><br />
+      <sub><b>Windows Desktop</b>: Checking off an overdue daily task automatically logs completion and refreshes today's item</sub>
+    </td>
+    <td align="center" width="28%">
+      <img src="./docs/images/showcase/demo-mobile-themes.gif" alt="Android app navigation and real-time switching between Dark, Minimalist Light, and Soft Journal themes" width="100%" /><br />
+      <sub><b>Android Client</b>: Smooth navigation across Daily, Todos, Anniversaries, Calendar & real-time theme switching</sub>
+    </td>
+  </tr>
+</table>
+
+### Desktop Feature Gallery
+
+<p align="center">
+  <img src="./docs/images/showcase/features-grid.png" alt="KedaDo Desktop Daily Tasks, 42-cell Chinese Calendar, Anniversaries & Birthdays, Quick-Add and Floating Widget" width="100%" />
+</p>
 
 ## Quick Start
 

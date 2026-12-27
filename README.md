@@ -4,6 +4,10 @@
 
 开源自托管的 AI 原生待办与纪念日清单（类滴答清单体验），支持每日待办、公/农历纪念日、调休日历及 MCP / OpenAPI 接入。
 
+<p align="center">
+  <img src="./docs/images/showcase/hero-showcase.png" alt="刻答清单 KedaDo Windows 桌面端、快速录入、悬浮微件与 Android 4×4 月历小组件总览" width="100%" />
+</p>
+
 ## 核心特性
 
 - **每日 Todo 清单（滴答清单风格逾期流转 + 自定义重复）**：支持 **每日、工作日（自动避开法定节假日并含调休补班）、每周指定星期、每月指定日期** 4 种重复规则；前一日未完成在次日以单条逾期呈现，勾选后自动补记日志并立刻刷新为今日或下个重复日；今日勾完后自动等待下次刷新。
@@ -16,6 +20,37 @@
   - **Windows 桌面端（Tauri 2 + React）**：本地 SQLite 离线优先与云端双向同步、开机静默启动到托盘、全局快捷键唤起快速录入小窗、桌面悬浮微件（今日清单 / 月历双视图）、Windows 云母（Mica）/ 亚克力（Acrylic）窗口材质；
   - **外观与体验**：双端均支持浅色 / 深色 / 跟随系统，内置 **3 套视觉风格**（极简高效、Material You 动态取色、柔和手账风），并提供新手教程与 GitHub Releases 自动版本更新检测。
 - **双模式轻量化部署**：默认自托管 **Docker + SQLite (WAL)**，同仓库保留 **Cloudflare Workers + D1** 部署配置。
+
+## 界面与交互预览
+
+### AI / MCP 自然语言联动
+
+直接用自然语言向任意支持 MCP / OpenAPI 的 AI 客户端（如 DeepSeek、Antigravity、Codex 等）下达提醒，任务实时写入并同步至 Windows 桌面端与 Android 客户端：
+
+<p align="center">
+  <img src="./docs/images/showcase/mcp-workflow.png" alt="在其他 AI 中通过 MCP 调用刻答清单创建提醒，以及桌面端内置 AI / MCP 联动中心" width="100%" />
+</p>
+
+### 核心交互演示（每日逾期流转 & 移动端多皮肤切换）
+
+<table>
+  <tr>
+    <td align="center" width="72%">
+      <img src="./docs/images/showcase/demo-rollover.gif" alt="Windows 桌面端勾选逾期每日任务后自动补记并立刻刷新为今日待打卡" width="100%" /><br />
+      <sub><b>Windows 桌面端</b>：点击勾选「逾期 1 天」每日任务，自动补记日志并瞬间刷新为今日待打卡</sub>
+    </td>
+    <td align="center" width="28%">
+      <img src="./docs/images/showcase/demo-mobile-themes.gif" alt="Android 端页面切换与深色/浅色极简/柔和手账风实时换肤演示" width="100%" /><br />
+      <sub><b>Android 客户端</b>：每日 / 待办 / 纪念日 / 月历浏览，以及 3 套视觉风格实时切换</sub>
+    </td>
+  </tr>
+</table>
+
+### 桌面端核心视图一览
+
+<p align="center">
+  <img src="./docs/images/showcase/features-grid.png" alt="刻答清单桌面端每日待办、42 格月历、纪念日与生日、全局快捷录入与桌面悬浮微件" width="100%" />
+</p>
 
 ## 快速开始
 
