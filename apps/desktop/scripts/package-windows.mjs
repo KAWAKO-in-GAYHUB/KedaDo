@@ -108,17 +108,24 @@ export function packageWindowsArtifacts({
   );
 
   rmSync(portableDest, { force: true });
-  const stageGlob = escapePowerShellSingleQuoted(join(stageDir, '*'));
-  const escapedDest = escapePowerShellSingleQuoted(portableDest);
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-Command',
-      `$ProgressPreference = 'SilentlyContinue'; Compress-Archive -Path '${stageGlob}' -DestinationPath '${escapedDest}' -CompressionLevel Optimal -Force`,
-    ],
-    { stdio: 'inherit' },
-  );
+  if (process.platform === 'win32') {
+    const stageGlob = escapePowerShellSingleQuoted(join(stageDir, '*'));
+    const escapedDest = escapePowerShellSingleQuoted(portableDest);
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `$ProgressPreference = 'SilentlyContinue'; Compress-Archive -Path '${stageGlob}' -DestinationPath '${escapedDest}' -CompressionLevel Optimal -Force`,
+      ],
+      { stdio: 'inherit' },
+    );
+  } else {
+    execFileSync('zip', ['-rq', portableDest, '.'], {
+      cwd: stageDir,
+      stdio: 'inherit',
+    });
+  }
   rmSync(stageDir, { recursive: true, force: true });
 
   const outputs = [setupDest, portableDest];
