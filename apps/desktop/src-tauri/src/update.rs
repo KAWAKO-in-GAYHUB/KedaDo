@@ -212,6 +212,15 @@ fn registered_windows_install_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_installed_path(exe_path: &Path) -> bool {
+    let raw = exe_path.to_string_lossy();
+    if raw.starts_with("/Volumes/") {
+        return false;
+    }
+    raw.contains(".app/Contents/MacOS/")
+}
+
 fn is_installed_build() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -224,7 +233,14 @@ fn is_installed_build() -> bool {
         let registered = registered_windows_install_dir();
         is_installed_in_dir(dir, registered.as_deref())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        is_macos_installed_path(&exe)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         true
     }
@@ -546,6 +562,20 @@ mod tests {
         }
         let third = InstallGuard::acquire().expect("acquire after drop should succeed");
         drop(third);
+    }
+
+    #[test]
+    fn macos_installed_path_rejects_dmg_volume_and_raw_binary() {
+        assert!(is_macos_installed_path(Path::new(
+            "/Applications/KedaDo.app/Contents/MacOS/kedado"
+        )));
+        assert!(is_macos_installed_path(Path::new(
+            "/Users/kawako/Applications/KedaDo.app/Contents/MacOS/kedado"
+        )));
+        assert!(!is_macos_installed_path(Path::new(
+            "/Volumes/KedaDo/KedaDo.app/Contents/MacOS/kedado"
+        )));
+        assert!(!is_macos_installed_path(Path::new("/tmp/kedado")));
     }
 
     #[test]

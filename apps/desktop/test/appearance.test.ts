@@ -201,3 +201,45 @@ it("contains seven decodable RGBA PNG frames with valid offsets and checksums", 
   }
   expect(start).toBe(ico.length);
 });
+
+it("contains a valid macOS .icns container with decodable PNG frames", () => {
+  const icns = readFileSync(
+    new URL("../src-tauri/icons/icon.icns", import.meta.url),
+  );
+  expect(icns.toString("ascii", 0, 4)).toBe("icns");
+  expect(icns.readUInt32BE(4)).toBe(icns.length);
+  const expected: Record<string, number> = {
+    icp4: 16,
+    icp5: 32,
+    ic11: 32,
+    icp6: 64,
+    ic12: 64,
+    ic07: 128,
+    ic08: 256,
+    ic13: 256,
+    ic09: 512,
+    ic14: 512,
+    ic10: 1024,
+  };
+  const seen: string[] = [];
+  let pos = 8;
+  while (pos < icns.length) {
+    const tag = icns.toString("ascii", pos, pos + 4);
+    const len = icns.readUInt32BE(pos + 4);
+    const png = icns.subarray(pos + 8, pos + len);
+    seen.push(tag);
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(png.readUInt32BE(16)).toBe(expected[tag]);
+    expect(png.readUInt32BE(20)).toBe(expected[tag]);
+    if (tag === "ic08") {
+      expect(
+        png.equals(
+          readFileSync(new URL("../src-tauri/icons/icon.png", import.meta.url)),
+        ),
+      ).toBe(true);
+    }
+    pos += len;
+  }
+  expect(pos).toBe(icns.length);
+  expect(seen).toEqual(Object.keys(expected));
+});

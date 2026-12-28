@@ -37,6 +37,7 @@ impl Item {
             source_due_date: None,
         }
     }
+    #[cfg(any(target_os = "windows", test))]
     fn actionable(&self) -> bool {
         self.kind.is_some() && !self.source_id.is_empty() && !self.target_date.is_empty()
     }
@@ -48,19 +49,25 @@ pub struct MainAction {
     pub target: Option<Item>,
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, PartialEq, Eq)]
 enum Verb {
     Details,
     Complete,
     Snooze,
 }
+#[cfg(any(target_os = "windows", test))]
 const OPEN: &str = "kedado:v1:details";
+#[cfg(any(target_os = "windows", test))]
 const COMPLETE: &str = "kedado:v1:complete";
+#[cfg(any(target_os = "windows", test))]
 const SNOOZE: &str = "kedado:v1:snooze";
 
+#[cfg(any(target_os = "windows", test))]
 fn can_complete(items: &[Item]) -> bool {
     matches!(items,[one] if one.actionable()&&matches!(one.kind,Some(Kind::DailyTasks|Kind::Todos)))
 }
+#[cfg(any(target_os = "windows", test))]
 fn parse(args: &str, items: &[Item]) -> Option<Verb> {
     match args {
         "" | OPEN => Some(Verb::Details),
@@ -69,6 +76,7 @@ fn parse(args: &str, items: &[Item]) -> Option<Verb> {
         _ => None,
     }
 }
+#[cfg(any(target_os = "windows", test))]
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -85,6 +93,7 @@ fn escape(text: &str) -> String {
     }
     out
 }
+#[cfg(any(target_os = "windows", test))]
 fn button(label: &str, args: &str) -> String {
     format!(
         r#"<action content="{}" arguments="{}" activationType="foreground"/>"#,
@@ -92,6 +101,7 @@ fn button(label: &str, args: &str) -> String {
         escape(args)
     )
 }
+#[cfg(any(target_os = "windows", test))]
 fn xml(title: &str, body: &str, items: &[Item]) -> String {
     // The callback owns its immutable snapshot. No database identifiers or titles in activation arguments.
     let mut buttons = String::new();
@@ -108,6 +118,7 @@ fn xml(title: &str, body: &str, items: &[Item]) -> String {
         buttons
     )
 }
+#[cfg(any(target_os = "windows", test))]
 fn main_action(verb: Verb, items: &[Item]) -> MainAction {
     let target = match items {
         [one] if one.actionable() => Some(one.clone()),

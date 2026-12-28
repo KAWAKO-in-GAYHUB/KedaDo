@@ -23,7 +23,7 @@ impl Default for Options {
             mode: "topmost".into(),
             view: "list".into(),
             locked: false,
-            opacity: 95,
+            opacity: if cfg!(target_os = "macos") { 80 } else { 95 },
             reset: 0,
         }
     }
@@ -196,24 +196,30 @@ impl Rect {
             && p.y < (self.y + self.h) as f64
     }
     fn edge(self, screen: Rect) -> Option<Rect> {
-        if self.x - screen.x <= 16 {
+        self.edge_with_scale(screen, 1.0)
+    }
+    fn edge_with_scale(self, screen: Rect, scale: f64) -> Option<Rect> {
+        let factor = scale.clamp(1.0, 4.0);
+        let snap = (16.0 * factor).round() as i32;
+        let strip = (9.0 * factor).round() as i32;
+        if self.x - screen.x <= snap {
             return Some(Rect {
                 x: screen.x,
-                w: 9,
+                w: strip,
                 ..self
             });
         }
-        if screen.x + screen.w - self.x - self.w <= 16 {
+        if screen.x + screen.w - self.x - self.w <= snap {
             return Some(Rect {
-                x: screen.x + screen.w - 9,
-                w: 9,
+                x: screen.x + screen.w - strip,
+                w: strip,
                 ..self
             });
         }
-        if self.y - screen.y <= 16 {
+        if self.y - screen.y <= snap {
             return Some(Rect {
                 y: screen.y,
-                h: 9,
+                h: strip,
                 ..self
             });
         }
@@ -271,6 +277,31 @@ fn bounds(w: &WebviewWindow) -> Result<Rect> {
         h: s.height as i32,
     })
 }
+#[cfg(target_os = "macos")]
+fn configure_macos_window(w: &WebviewWindow, mode: &str) {
+    let floating = mode != "desktop";
+    let handle = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+        let Ok(ptr) = handle.ns_window() else {
+            return;
+        };
+        if ptr.is_null() {
+            return;
+        }
+        let ns_window = unsafe { &*(ptr as *const NSWindow) };
+        let mut behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle;
+        if floating {
+            behavior |= NSWindowCollectionBehavior::FullScreenAuxiliary;
+        }
+        ns_window.setCollectionBehavior(behavior);
+    });
+}
+#[cfg(not(target_os = "macos"))]
+fn configure_macos_window(_w: &WebviewWindow, _mode: &str) {}
+
 struct Tracker {
     previous: Option<Options>,
     saved: Option<Rect>,
@@ -312,7 +343,12 @@ impl Tracker {
         }
         let primary = w.primary_monitor()?.context("主屏不可用")?;
         let home = area(&primary).home(primary.scale_factor());
-        let screens: Vec<_> = w.available_monitors()?.iter().map(area).collect();
+        let monitors = w.available_monitors()?;
+        let screens: Vec<_> = monitors.iter().map(area).collect();
+        let screen_scales: Vec<_> = monitors
+            .iter()
+            .map(|m| (area(m), m.scale_factor()))
+            .collect();
         if opening {
             let saved =
                 serde_json::from_str(&db::meta(&*store.lock()?, "widget_rect")?).unwrap_or(home);
@@ -340,6 +376,7 @@ impl Tracker {
             if opts.mode != "desktop" {
                 w.set_always_on_top(true)?;
             }
+            configure_macos_window(&w, &opts.mode);
             if self.hidden {
                 w.show()?;
                 self.hidden = false;
@@ -375,10 +412,10 @@ impl Tracker {
             self.saved = Some(safe);
         }
         if opts.mode == "edge_dock" {
-            let edge = screens
+            let edge = screen_scales
                 .iter()
-                .find(|s| s.contains(safe))
-                .and_then(|s| safe.edge(*s));
+                .find(|(s, _)| s.contains(safe))
+                .and_then(|(s, scale)| safe.edge_with_scale(*s, *scale));
             let cursor = app.cursor_position()?;
             if self.hidden {
                 if edge.is_none_or(|strip| strip.hover(cursor)) {

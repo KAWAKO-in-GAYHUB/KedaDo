@@ -2,7 +2,7 @@ import type { Appearance } from "./useAppearance";
 import { skins, type Mode, type Skin } from "./tokens";
 const styles = {
   minimal: ["极简高效", "清爽克制、高信息密度"],
-  material_you: ["Material You 动态取色", "使用 Windows 系统强调色"],
+  material_you: ["Material You 动态取色", "使用系统强调色"],
   soft_journal: ["柔和手账风", "温润纸感与低饱和暖色调"],
 };
 const modes = [

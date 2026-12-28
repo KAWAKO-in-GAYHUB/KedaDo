@@ -31,6 +31,48 @@ for (const [i, n] of sizes.entries()) {
   offset += png.length;
 }
 await writeFile("../src-tauri/icons/icon.ico", Buffer.concat(chunks));
+
+// Generate standard macOS .icns container with PNG frames (16px..1024px)
+const icnsEntries = [
+  ["icp4", 16],
+  ["icp5", 32],
+  ["ic11", 32],
+  ["icp6", 64],
+  ["ic12", 64],
+  ["ic07", 128],
+  ["ic08", 256],
+  ["ic13", 256],
+  ["ic09", 512],
+  ["ic14", 512],
+  ["ic10", 1024],
+];
+const pngBySize = new Map();
+for (const [, n] of icnsEntries) {
+  if (pngBySize.has(n)) continue;
+  const png =
+    n === 256
+      ? sourcePng
+      : await sharp(sourcePng)
+          .resize(n, n, { kernel: "lanczos3" })
+          .ensureAlpha()
+          .png()
+          .toBuffer();
+  pngBySize.set(n, png);
+}
+const icnsParts = [];
+let icnsTotal = 8;
+for (const [tag, n] of icnsEntries) {
+  const png = pngBySize.get(n);
+  const entryHeader = Buffer.alloc(8);
+  entryHeader.write(tag, 0, 4, "ascii");
+  entryHeader.writeUInt32BE(8 + png.length, 4);
+  icnsParts.push(entryHeader, png);
+  icnsTotal += 8 + png.length;
+}
+const icnsHeader = Buffer.alloc(8);
+icnsHeader.write("icns", 0, 4, "ascii");
+icnsHeader.writeUInt32BE(icnsTotal, 4);
+await writeFile("../src-tauri/icons/icon.icns", Buffer.concat([icnsHeader, ...icnsParts]));
 // Keep the desktop build reproducible without changing the monorepo lockfile.
 await build({
   entryPoints: ["material.mjs"],

@@ -62,7 +62,9 @@ footer {
 }
 kbd {
   font:
-    600 11px "Segoe UI",
+    600 11px -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
     sans-serif;
   background: var(--subtle);
   color: var(--sub);

@@ -29,7 +29,7 @@ it("uses external CSS for all widget opacity steps under the strict CSP", () => 
     /set_resizable\(!opts.locked/,
   );
   expect(read("src-tauri/src/appearance.rs")).toMatch(
-    /window.label\(\)\s*!=\s*"widget"\s*&&\s*effect/,
+    /allow_effect\s*=\s*cfg!\(target_os\s*=\s*"macos"\)\s*\|\|\s*window\.label\(\)\s*!=\s*"widget"/,
   );
   const steps = new Map(
     Array.from(

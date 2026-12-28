@@ -9,6 +9,9 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
+#[cfg(target_os = "macos")]
+const DEFAULT_KEY: &str = "Super+Alt+K";
+#[cfg(not(target_os = "macos"))]
 const DEFAULT_KEY: &str = "Ctrl+Alt+K";
 struct Controls {
     pause: MenuItem<tauri::Wry>,
@@ -137,7 +140,25 @@ fn parse_key(raw: &str) -> Result<Shortcut> {
         || mods == Modifiers::SUPER
             && matches!(
                 code,
-                Code::KeyL | Code::KeyD | Code::KeyR | Code::Tab | Code::Space
+                Code::KeyL
+                    | Code::KeyD
+                    | Code::KeyR
+                    | Code::KeyQ
+                    | Code::KeyW
+                    | Code::KeyH
+                    | Code::KeyM
+                    | Code::KeyC
+                    | Code::KeyV
+                    | Code::KeyX
+                    | Code::KeyA
+                    | Code::KeyZ
+                    | Code::KeyS
+                    | Code::KeyF
+                    | Code::KeyP
+                    | Code::KeyN
+                    | Code::KeyO
+                    | Code::Tab
+                    | Code::Space
             )
         || mods == (Modifiers::CONTROL | Modifiers::SHIFT)
             && matches!(code, Code::Escape | Code::KeyZ | Code::Space)
@@ -427,7 +448,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         .icon(app.default_window_icon().context("没有托盘图标")?.clone())
         .tooltip("刻答清单")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| {
             if let Err(e) = menu_action(app, event.id.as_ref()) {
                 show_main(app);

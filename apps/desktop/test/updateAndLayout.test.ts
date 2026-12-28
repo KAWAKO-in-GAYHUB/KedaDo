@@ -18,6 +18,11 @@ import {
   escapePowerShellSingleQuoted,
   packageWindowsArtifacts,
 } from "../scripts/package-windows.mjs";
+import {
+  assertEmbeddedFrontendAssets as assertMacosEmbeddedAssets,
+  buildMacosManifest,
+  packageMacosArtifacts,
+} from "../scripts/package-macos.mjs";
 
 const noUpdateResult: UpdateCheckResult = {
   currentVersion: "0.1.0",
@@ -530,4 +535,98 @@ describe("Desktop sidebar and settings layout structure", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("validates macOS tauri config, package-macos.mjs artifacts, and multi-platform latest.json merge", () => {
+    const tauriConf = JSON.parse(
+      readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"),
+    );
+    const macosConf = JSON.parse(
+      readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"),
+    );
+    expect(tauriConf.app.macOSPrivateApi).toBe(true);
+    expect(tauriConf.bundle.icon).toContain("icons/icon.icns");
+    expect(macosConf.bundle.targets).toEqual(["app", "dmg"]);
+
+    expect(() =>
+      buildMacosManifest({
+        version: "0.1.2",
+        signature: "  ",
+        updaterArchiveName: "a.app.tar.gz",
+      }),
+    ).toThrow();
+
+    const dir = mkdtempSync(join(tmpdir(), "kedado-macos-pkg-test-"));
+    try {
+      const dmgSrc = join(dir, "KedaDo_0.1.2_aarch64.dmg");
+      const tarSrc = join(dir, "KedaDo.app.tar.gz");
+      const sigSrc = `${tarSrc}.sig`;
+      const binSrc = join(dir, "kedado");
+      const existingLatest = join(dir, "existing-latest.json");
+      const outDir = join(dir, "out");
+
+      writeFileSync(dmgSrc, "fake-dmg");
+      writeFileSync(tarSrc, "fake-updater-tar-gz");
+      writeFileSync(sigSrc, "macos-sig\n");
+      writeFileSync(binSrc, "bare-binary");
+      writeFileSync(
+        existingLatest,
+        JSON.stringify({
+          version: "0.1.2",
+          notes: "KedaDo v0.1.2 发布说明",
+          pub_date: "2026-12-28T00:00:00.000Z",
+          platforms: {
+            "windows-x86_64": {
+              signature: "win-sig",
+              url: "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.1.2/KedaDo-Desktop-v0.1.2-windows-x64-setup.exe",
+            },
+          },
+        }),
+      );
+
+      expect(() =>
+        assertMacosEmbeddedAssets(Buffer.from("bare-binary")),
+      ).toThrow(/未内嵌前端静态资源/);
+
+      writeFileSync(
+        binSrc,
+        "fake-macho index.html quick-add.html widget.html icon.png assets/main-abc.js",
+      );
+
+      const withSig = packageMacosArtifacts({
+        version: "0.1.2",
+        dmgSource: dmgSrc,
+        updaterArchiveSource: tarSrc,
+        sigSource: sigSrc,
+        binarySource: binSrc,
+        existingLatestJsonPath: existingLatest,
+        outDir,
+      });
+      expect(withSig).toHaveLength(5);
+      const merged = JSON.parse(readFileSync(join(outDir, "latest.json"), "utf8"));
+      expect(merged.version).toBe("0.1.2");
+      expect(merged.notes).toBe("KedaDo v0.1.2 发布说明");
+      expect(merged.platforms["windows-x86_64"].signature).toBe("win-sig");
+      expect(merged.platforms["darwin-aarch64"]).toEqual({
+        signature: "macos-sig",
+        url: "https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases/download/v0.1.2/KedaDo-Desktop-v0.1.2-macos-arm64.app.tar.gz",
+      });
+      expect(existsSync(join(outDir, "SHA256SUMS-macos-arm64.txt"))).toBe(true);
+
+      // 缺少签名时清理旧 latest.json / latest.macos.json，只输出 DMG
+      rmSync(sigSrc);
+      const withoutSig = packageMacosArtifacts({
+        version: "0.1.2",
+        dmgSource: dmgSrc,
+        updaterArchiveSource: tarSrc,
+        sigSource: sigSrc,
+        binarySource: binSrc,
+        outDir,
+      });
+      expect(withoutSig).toHaveLength(1);
+      expect(existsSync(join(outDir, "latest.json"))).toBe(false);
+      expect(existsSync(join(outDir, "latest.macos.json"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

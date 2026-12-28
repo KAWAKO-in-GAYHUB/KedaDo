@@ -10,7 +10,9 @@
     "test": "vitest run",
     "tauri": "tauri",
     "build:windows": "tauri build --bundles nsis",
-    "package:windows": "node scripts/package-windows.mjs"
+    "package:windows": "node scripts/package-windows.mjs",
+    "build:macos": "tauri build --target aarch64-apple-darwin --config src-tauri/tauri.macos.conf.json",
+    "package:macos": "node scripts/package-macos.mjs"
   },
   "dependencies": {
     "@kedado/shared": "*",
