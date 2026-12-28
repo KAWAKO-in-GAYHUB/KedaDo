@@ -12,6 +12,8 @@ on:
         type: string
         default: ""
   push:
+    branches:
+      - develop
     tags:
       - "v*"
 
