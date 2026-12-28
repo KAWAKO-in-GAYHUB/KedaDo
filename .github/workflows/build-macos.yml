@@ -70,14 +70,16 @@ jobs:
         id: meta
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             SHOULD_PUBLISH="true"
-          elif [[ "${{ inputs.publish_release }}" == "true" ]]; then
-            TAG="${{ inputs.release_tag }}"
+          elif [[ "${INPUT_PUBLISH_RELEASE}" == "true" ]]; then
+            TAG="${INPUT_RELEASE_TAG}"
             if [[ -z "$TAG" ]]; then
               TAG="v${VERSION}"
             fi

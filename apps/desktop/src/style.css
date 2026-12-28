@@ -622,6 +622,12 @@ button.primary:hover:not(:disabled) {
 :root[data-material]:not([data-material="solid"]) :is(nav, aside) {
   background: color-mix(in srgb, var(--paper) 72%, transparent);
 }
+:root[data-platform="macos"][data-brightness="light"][data-material]:not([data-material="solid"]) .app {
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+}
+:root[data-platform="macos"][data-brightness="light"][data-material]:not([data-material="solid"]) :is(nav, aside) {
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+}
 .mcp pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

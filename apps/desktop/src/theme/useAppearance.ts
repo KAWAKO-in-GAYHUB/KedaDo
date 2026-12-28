@@ -9,6 +9,7 @@ export type Appearance = {
   applied: boolean;
   supported: boolean;
   accent: string | null;
+  platform?: string;
 };
 export function useAppearance(transparentCanvas = false) {
   const [prefs, set] = useState<Appearance>();
@@ -17,13 +18,14 @@ export function useAppearance(transparentCanvas = false) {
     let version = 0;
     async function update() {
       const id = ++version;
-      const p = await invoke<Appearance>("appearance").catch(() => ({
-        skin: "minimal" as const,
+      const p = await invoke<Appearance>("appearance").catch((): Appearance => ({
+        skin: "minimal",
         mode: "light",
         material: "solid",
         accent: null,
         supported: false,
         applied: false,
+        platform: "",
       }));
       if (id !== version) return;
       if (!["minimal", "material_you", "soft_journal"].includes(p.skin))
@@ -33,6 +35,8 @@ export function useAppearance(transparentCanvas = false) {
       const dark = brightness(p.mode, media.matches);
       const root = document.documentElement;
       root.dataset.skin = p.skin;
+      root.dataset.platform = p.platform || "";
+      root.dataset.brightness = dark ? "dark" : "light";
       root.dataset.material = p.applied ? p.material : "solid";
       // Keep WebView2's transparent document canvas out of the UA color scheme.
       const controls = transparentCanvas

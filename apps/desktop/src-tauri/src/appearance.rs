@@ -123,10 +123,10 @@ fn effect(win: &WebviewWindow, material: &str, mode: &str, skin: &str) -> bool {
         let radius = is_floating.then(|| skin_radius(&skin));
         let target = match material.as_str() {
             "mica" => Some(NSVisualEffectMaterial::UnderWindowBackground),
-            "acrylic" => Some(NSVisualEffectMaterial::HudWindow),
+            "acrylic" => Some(NSVisualEffectMaterial::Popover),
             // On macOS, keep subtle native vibrancy behind the widget surface so
             // lowering the opacity slider always reveals frosted glass beneath it.
-            _ if is_widget => Some(NSVisualEffectMaterial::HudWindow),
+            _ if is_widget => Some(NSVisualEffectMaterial::Popover),
             _ => None,
         };
         match target {
@@ -172,7 +172,8 @@ pub fn appearance(window: WebviewWindow, state: State<Store>) -> Response<Value>
                 "material": material,
                 "accent": accent(&window),
                 "supported": supported(),
-                "applied": applied
+                "applied": applied,
+                "platform": std::env::consts::OS
             }))
         })
         .map_err(error)

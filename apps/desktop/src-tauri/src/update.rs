@@ -173,6 +173,7 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
         && segments.iter().all(|s| *s != "." && *s != "..")
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn normalize_dir_key(path: &Path) -> String {
     let raw = std::fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
@@ -185,6 +186,7 @@ fn normalize_dir_key(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn is_installed_in_dir(dir: &Path, registered_install_dir: Option<&Path>) -> bool {
     if !dir.join("uninstall.exe").is_file() {
         return false;
@@ -215,7 +217,8 @@ fn registered_windows_install_dir() -> Option<std::path::PathBuf> {
 #[cfg(any(target_os = "macos", test))]
 fn is_macos_installed_path(exe_path: &Path) -> bool {
     let raw = exe_path.to_string_lossy();
-    if raw.starts_with("/Volumes/") {
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("/volumes/") || lower.contains("/apptranslocation/") {
         return false;
     }
     raw.contains(".app/Contents/MacOS/")
@@ -347,7 +350,11 @@ async fn install_update_inner(app: tauri::AppHandle) -> Result<()> {
     let _guard = InstallGuard::acquire()?;
     ensure!(
         is_installed_build(),
-        "当前为便携版，暂不支持软件内自动更新，请前往 GitHub 下载新版或改用安装版"
+        if cfg!(target_os = "macos") {
+            "请先将应用移至「应用程序」文件夹后再使用软件内自动更新，或前往 GitHub 下载新版"
+        } else {
+            "当前为便携版，暂不支持软件内自动更新，请前往 GitHub 下载新版或改用安装版"
+        }
     );
     let _ = app.emit_to(
         "main",
@@ -438,8 +445,11 @@ async fn install_update_inner(app: tauri::AppHandle) -> Result<()> {
     }
 
     #[cfg(not(target_os = "windows"))]
-    app.restart();
+    {
+        app.restart();
+    }
 
+    #[cfg(target_os = "windows")]
     Ok(())
 }
 
@@ -574,6 +584,12 @@ mod tests {
         )));
         assert!(!is_macos_installed_path(Path::new(
             "/Volumes/KedaDo/KedaDo.app/Contents/MacOS/kedado"
+        )));
+        assert!(!is_macos_installed_path(Path::new(
+            "/volumes/KedaDo/KedaDo.app/Contents/MacOS/kedado"
+        )));
+        assert!(!is_macos_installed_path(Path::new(
+            "/private/var/folders/td/abc/T/AppTranslocation/1234/d/KedaDo.app/Contents/MacOS/kedado"
         )));
         assert!(!is_macos_installed_path(Path::new("/tmp/kedado")));
     }

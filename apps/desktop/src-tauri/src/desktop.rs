@@ -1,9 +1,11 @@
 use crate::{db, error, reminders, Response, Store};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, PhysicalPosition, State,
 };
 use tauri_plugin_autostart::ManagerExt;
@@ -456,6 +458,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
+            #[cfg(not(target_os = "macos"))]
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -471,6 +474,8 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event);
         })
         .build(app)?;
     let key = hotkey(&*app.state::<Store>().lock()?)?;
@@ -549,9 +554,16 @@ mod tests {
             "Ctrl+KeyV",
             "Alt+Space",
             "Ctrl+Shift+Esc",
+            "Super+Q",
+            "Super+W",
+            "Super+C",
+            "Super+V",
+            "Super+Space",
+            "Super+Tab",
         ] {
             assert!(parse_key(raw).is_err(), "{raw}");
         }
+        assert!(parse_key("Super+Alt+K").is_ok());
         for c in "CVXAZYSWF".chars() {
             assert!(parse_key(&format!("Ctrl+{c}")).is_err());
         }

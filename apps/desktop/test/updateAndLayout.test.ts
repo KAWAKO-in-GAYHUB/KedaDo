@@ -546,6 +546,7 @@ describe("Desktop sidebar and settings layout structure", () => {
     expect(tauriConf.app.macOSPrivateApi).toBe(true);
     expect(tauriConf.bundle.icon).toContain("icons/icon.icns");
     expect(macosConf.bundle.targets).toEqual(["app", "dmg"]);
+    expect(macosConf.bundle.macOS.signingIdentity).toBe("-");
 
     expect(() =>
       buildMacosManifest({
@@ -612,7 +613,27 @@ describe("Desktop sidebar and settings layout structure", () => {
       });
       expect(existsSync(join(outDir, "SHA256SUMS-macos-arm64.txt"))).toBe(true);
 
-      // 缺少签名时清理旧 latest.json / latest.macos.json，只输出 DMG
+      // 跨版本 existingManifest 不得污染当前版本 platforms
+      const crossVer = buildMacosManifest({
+        version: "0.1.3",
+        signature: "macos-sig-next",
+        updaterArchiveName: "KedaDo-Desktop-v0.1.3-macos-arm64.app.tar.gz",
+        existingManifest: merged,
+      });
+      expect(crossVer.platforms["windows-x86_64"]).toBeUndefined();
+      expect(crossVer.platforms["darwin-aarch64"].signature).toBe("macos-sig-next");
+
+      // Windows 侧合并同版本已有 macOS 清单也不得丢弃 darwin-aarch64
+      const winMerged = buildLatestManifest({
+        version: "0.1.2",
+        signature: "win-sig-2",
+        setupName: "KedaDo-Desktop-v0.1.2-windows-x64-setup.exe",
+        existingManifest: merged,
+      });
+      expect(winMerged.platforms["darwin-aarch64"].signature).toBe("macos-sig");
+      expect(winMerged.platforms["windows-x86_64"].signature).toBe("win-sig-2");
+
+      // 缺少签名时清理旧 latest.json / latest.macos.json / .app.tar.gz / .sig，只输出 DMG
       rmSync(sigSrc);
       const withoutSig = packageMacosArtifacts({
         version: "0.1.2",
@@ -625,6 +646,17 @@ describe("Desktop sidebar and settings layout structure", () => {
       expect(withoutSig).toHaveLength(1);
       expect(existsSync(join(outDir, "latest.json"))).toBe(false);
       expect(existsSync(join(outDir, "latest.macos.json"))).toBe(false);
+      expect(
+        existsSync(join(outDir, "KedaDo-Desktop-v0.1.2-macos-arm64.app.tar.gz")),
+      ).toBe(false);
+      expect(
+        existsSync(
+          join(outDir, "KedaDo-Desktop-v0.1.2-macos-arm64.app.tar.gz.sig"),
+        ),
+      ).toBe(false);
+      expect(
+        readFileSync(join(outDir, "SHA256SUMS-macos-arm64.txt"), "utf8"),
+      ).not.toContain(".app.tar.gz");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

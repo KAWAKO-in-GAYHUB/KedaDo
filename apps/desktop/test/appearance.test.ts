@@ -226,11 +226,27 @@ it("contains a valid macOS .icns container with decodable PNG frames", () => {
   while (pos < icns.length) {
     const tag = icns.toString("ascii", pos, pos + 4);
     const len = icns.readUInt32BE(pos + 4);
+    expect(len).toBeGreaterThanOrEqual(8);
+    expect(pos + len).toBeLessThanOrEqual(icns.length);
     const png = icns.subarray(pos + 8, pos + len);
+    const n = expected[tag];
     seen.push(tag);
     expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
-    expect(png.readUInt32BE(16)).toBe(expected[tag]);
-    expect(png.readUInt32BE(20)).toBe(expected[tag]);
+    expect([
+      png.readUInt32BE(16),
+      png.readUInt32BE(20),
+      png[24],
+      png[25],
+    ]).toEqual([n, n, 8, 6]);
+    const chunks: Buffer[] = [];
+    for (let p = 8; p < png.length; ) {
+      const end = p + 8 + png.readUInt32BE(p);
+      expect(crc32(png.subarray(p + 4, end))).toBe(png.readUInt32BE(end));
+      if (png.toString("ascii", p + 4, p + 8) === "IDAT")
+        chunks.push(png.subarray(p + 8, end));
+      p = end + 4;
+    }
+    expect(inflateSync(Buffer.concat(chunks)).length).toBe(n * (4 * n + 1));
     if (tag === "ic08") {
       expect(
         png.equals(

@@ -28,6 +28,7 @@ export function buildLatestManifest({
   version,
   signature,
   setupName,
+  existingManifest = null,
   repoOwner = REPO_OWNER,
   repoName = REPO_NAME,
   pubDate = new Date().toISOString(),
@@ -36,11 +37,25 @@ export function buildLatestManifest({
   if (!trimmedSig) {
     throw new Error('签名内容为空，无法生成 latest.json');
   }
+  const basePlatforms =
+    existingManifest &&
+    existingManifest.version === version &&
+    existingManifest.platforms &&
+    typeof existingManifest.platforms === 'object'
+      ? { ...existingManifest.platforms }
+      : {};
   return {
     version,
-    notes: `KedaDo v${version} Windows 桌面端更新包`,
+    notes:
+      existingManifest &&
+      existingManifest.version === version &&
+      typeof existingManifest.notes === 'string' &&
+      existingManifest.notes.trim()
+        ? existingManifest.notes
+        : `KedaDo v${version} Windows 桌面端更新包`,
     pub_date: pubDate,
     platforms: {
+      ...basePlatforms,
       'windows-x86_64': {
         signature: trimmedSig,
         url: `https://github.com/${repoOwner}/${repoName}/releases/download/v${version}/${setupName}`,
@@ -74,6 +89,7 @@ export function packageWindowsArtifacts({
   nsisSource,
   sigSource,
   binarySource,
+  existingLatestJsonPath,
   outDir,
   repoOwner = REPO_OWNER,
   repoName = REPO_NAME,
@@ -130,10 +146,15 @@ export function packageWindowsArtifacts({
 
   const outputs = [setupDest, portableDest];
   if (sigSource && existsSync(sigSource)) {
+    let existingManifest = null;
+    if (existingLatestJsonPath && existsSync(existingLatestJsonPath)) {
+      existingManifest = JSON.parse(readFileSync(existingLatestJsonPath, 'utf8'));
+    }
     const manifest = buildLatestManifest({
       version,
       signature: readFileSync(sigSource, 'utf8'),
       setupName,
+      existingManifest,
       repoOwner,
       repoName,
     });
@@ -164,6 +185,7 @@ if (isMain) {
   const sigSource = `${nsisSource}.sig`;
   const binarySource = join(releaseDir, 'kedado.exe');
   const outDir = join(releaseDir, 'release-assets');
+  const existingLatestJsonPath = process.env.EXISTING_LATEST_JSON || '';
 
   if (!existsSync(sigSource)) {
     console.warn(`警告：未找到签名文件 ${sigSource}，已清理旧 latest.json（需设置 TAURI_SIGNING_PRIVATE_KEY 后重新构建）`);
@@ -175,6 +197,7 @@ if (isMain) {
     nsisSource,
     sigSource,
     binarySource,
+    existingLatestJsonPath,
     outDir,
   });
 

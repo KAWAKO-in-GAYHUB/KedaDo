@@ -151,7 +151,7 @@ mod macos_notify {
         runtime::{Bool, NSObject, ProtocolObject},
         ClassType,
     };
-    use objc2_foundation::{NSError, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSBundle, NSError, NSObjectProtocol, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
         UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSound,
@@ -186,7 +186,16 @@ mod macos_notify {
     static INIT: Once = Once::new();
     static SEQ: AtomicU64 = AtomicU64::new(1);
 
-    pub fn ensure_registered() {
+    fn has_bundle_id() -> bool {
+        NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some_and(|id| !id.to_string().is_empty())
+    }
+
+    pub fn ensure_registered() -> bool {
+        if !has_bundle_id() {
+            return false;
+        }
         INIT.call_once(|| {
             let center = UNUserNotificationCenter::currentNotificationCenter();
             let delegate: Retained<NotificationDelegate> =
@@ -200,10 +209,11 @@ mod macos_notify {
             let block = RcBlock::new(|_granted: Bool, _err: *mut NSError| {});
             center.requestAuthorizationWithOptions_completionHandler(options, &block);
         });
+        true
     }
 
     pub fn show(title: &str, body: &str) -> Result<()> {
-        ensure_registered();
+        anyhow::ensure!(ensure_registered(), "当前进程不在 .app bundle 中");
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
@@ -220,7 +230,13 @@ mod macos_notify {
             &content,
             None,
         );
-        center.addNotificationRequest_withCompletionHandler(&request, None);
+        let completion = RcBlock::new(|err: *mut NSError| {
+            if !err.is_null() {
+                let desc = unsafe { (&*err).localizedDescription() };
+                eprintln!("macOS 原生通知投递失败: {desc}");
+            }
+        });
+        center.addNotificationRequest_withCompletionHandler(&request, Some(&completion));
         Ok(())
     }
 }

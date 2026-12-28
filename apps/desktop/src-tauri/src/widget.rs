@@ -180,11 +180,14 @@ impl Rect {
             && r.y.saturating_add(r.h) <= self.y + self.h
     }
     fn home(self, scale: f64) -> Self {
-        let w = ((380. * scale) as i32).min(self.w);
-        let h = ((490. * scale) as i32).min(self.h);
+        let factor = scale.clamp(1.0, 4.0);
+        let w = ((380. * factor) as i32).min(self.w);
+        let h = ((490. * factor) as i32).min(self.h);
+        let margin_x = (32.0 * factor).round() as i32;
+        let margin_y = (40.0 * factor).round() as i32;
         Self {
-            x: self.x + (self.w - w - 24).max(0),
-            y: self.y + (self.h - h).min(40),
+            x: self.x + (self.w - w - margin_x).max(0),
+            y: self.y + (self.h - h).min(margin_y),
             w,
             h,
         }
@@ -195,13 +198,14 @@ impl Rect {
             && p.y >= self.y as f64
             && p.y < (self.y + self.h) as f64
     }
+    #[cfg(test)]
     fn edge(self, screen: Rect) -> Option<Rect> {
         self.edge_with_scale(screen, 1.0)
     }
     fn edge_with_scale(self, screen: Rect, scale: f64) -> Option<Rect> {
         let factor = scale.clamp(1.0, 4.0);
         let snap = if cfg!(target_os = "macos") {
-            (28.0 * factor).round() as i32
+            (22.0 * factor).round() as i32
         } else {
             (16.0 * factor).round() as i32
         };
@@ -236,7 +240,7 @@ impl Rect {
     fn snap_to_edge(self, screen: Rect, scale: f64) -> Rect {
         let factor = scale.clamp(1.0, 4.0);
         let snap = if cfg!(target_os = "macos") {
-            (28.0 * factor).round() as i32
+            (22.0 * factor).round() as i32
         } else {
             (16.0 * factor).round() as i32
         };
@@ -312,21 +316,36 @@ fn bounds(w: &WebviewWindow) -> Result<Rect> {
         h: s.height as i32,
     })
 }
+#[cfg(any(target_os = "macos", test))]
+fn macos_cursor_to_physical(
+    mouse_x: f64,
+    mouse_y: f64,
+    primary_phys_h: u32,
+    scale: f64,
+) -> PhysicalPosition<f64> {
+    let factor = scale.clamp(1.0, 4.0);
+    let logical_h = primary_phys_h as f64 / factor;
+    PhysicalPosition::new(mouse_x * factor, (logical_h - mouse_y) * factor)
+}
+
 #[cfg(target_os = "macos")]
-fn cursor_position(_app: &AppHandle, primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
+fn cursor_position(w: &WebviewWindow, primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
     // Work around tao 0.38's macOS Retina cursor_position bug where physical
-    // display height is mixed with logical NSEvent::mouseLocation() Y.
+    // display height is mixed with logical NSEvent::mouseLocation() Y, and run
+    // AppKit's NSEvent::mouseLocation() on the main thread.
     let scale = primary.scale_factor();
-    let logical_h = primary.size().height as f64 / scale;
-    let pt = objc2_app_kit::NSEvent::mouseLocation();
-    Ok(PhysicalPosition::new(
-        pt.x * scale,
-        (logical_h - pt.y) * scale,
-    ))
+    let phys_h = primary.size().height;
+    let (tx, rx) = mpsc::sync_channel(1);
+    w.run_on_main_thread(move || {
+        let pt = objc2_app_kit::NSEvent::mouseLocation();
+        let _ = tx.send((pt.x, pt.y));
+    })?;
+    let (mx, my) = rx.recv().context("无法读取光标位置")?;
+    Ok(macos_cursor_to_physical(mx, my, phys_h, scale))
 }
 #[cfg(not(target_os = "macos"))]
-fn cursor_position(app: &AppHandle, _primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
-    Ok(app.cursor_position()?)
+fn cursor_position(w: &WebviewWindow, _primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
+    Ok(w.app_handle().cursor_position()?)
 }
 
 #[cfg(target_os = "macos")]
@@ -490,7 +509,7 @@ impl Tracker {
         }
         if opts.mode == "edge_dock" {
             let edge = active_screen.and_then(|(s, scale)| safe.edge_with_scale(s, scale));
-            let cursor = cursor_position(app, &primary)?;
+            let cursor = cursor_position(&w, &primary)?;
             if self.hidden {
                 if edge.is_none_or(|strip| strip.hover(cursor)) {
                     w.show()?;
@@ -586,6 +605,29 @@ mod tests {
         let snapped = Rect { x: 10, y: 100, w: 360, h: 460 }.snap_to_edge(primary, 1.0);
         assert_eq!(snapped.x, 0);
         assert!(snapped.edge_with_scale(primary, 1.0).is_some());
+        // High-DPI / Retina home positions must never auto-snap or auto-hide on first open.
+        for scale in [1.0, 1.5, 2.0] {
+            let hidpi = Rect {
+                x: 0,
+                y: 0,
+                w: (1512.0 * scale) as i32,
+                h: (945.0 * scale) as i32,
+            };
+            let h = hidpi.home(scale);
+            assert!(h.edge_with_scale(hidpi, scale).is_none(), "scale={scale}");
+            assert_eq!(h.snap_to_edge(hidpi, scale), h, "scale={scale}");
+        }
+        // Right & top edge snapping + macOS Retina cursor Y-flip math.
+        let right_near = Rect { x: 1550, y: 120, w: 360, h: 460 };
+        assert_eq!(right_near.snap_to_edge(primary, 1.0).x, 1560);
+        let top_near = Rect { x: 500, y: 10, w: 360, h: 460 };
+        assert_eq!(top_near.snap_to_edge(primary, 1.0).y, 0);
+        let c = macos_cursor_to_physical(756.0, 491.0, 1964, 2.0);
+        assert_eq!((c.x, c.y), (1512.0, 982.0));
+        assert_eq!(
+            Options::default().opacity,
+            if cfg!(target_os = "macos") { 80 } else { 95 }
+        );
     }
 
     #[test]
