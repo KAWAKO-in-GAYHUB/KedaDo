@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { canUndoCatchup, create, monthView, transition, type Data } from "../src/model";
+import {
+  canUndoCatchup,
+  compareDailyTasksByTime,
+  compareTodosByTime,
+  create,
+  monthView,
+  transition,
+  type Data,
+} from "../src/model";
+import { monthRows, todayRows } from "../src/widgetModel";
 import { DESKTOP_TUTORIAL_STEPS } from "../src/TutorialModal";
 import {
   DailyTaskSchema,
@@ -102,4 +111,190 @@ it("supports custom repeat rules (workday/weekly/monthly) and non-repeat-day cat
 
   expect(DESKTOP_TUTORIAL_STEPS.length).toBeGreaterThanOrEqual(5);
   expect(DESKTOP_TUTORIAL_STEPS[0].title).toContain("每日清单");
+});
+
+it("sorts daily tasks, todos, and today widget rows chronologically (date, hour, minute; timed before untimed; pending before completed)", () => {
+  const dailyTasks = [
+    DailyTaskSchema.parse({
+      ...create("dailyTasks", "无提醒今日", "2026-12-25"),
+      reminderTime: null,
+      createdAt: 1,
+    }),
+    DailyTaskSchema.parse({
+      ...create("dailyTasks", "晚间复盘", "2026-12-25"),
+      reminderTime: "21:30",
+      createdAt: 2,
+    }),
+    DailyTaskSchema.parse({
+      ...create("dailyTasks", "晨跑", "2026-12-25"),
+      reminderTime: "07:15",
+      createdAt: 3,
+    }),
+    DailyTaskSchema.parse({
+      ...create("dailyTasks", "昨日逾期晚", "2026-12-24"),
+      reminderTime: "20:00",
+      createdAt: 4,
+    }),
+    DailyTaskSchema.parse({
+      ...create("dailyTasks", "昨日逾期早", "2026-12-24"),
+      reminderTime: "08:00",
+      createdAt: 5,
+    }),
+  ];
+  expect([...dailyTasks].sort(compareDailyTasksByTime).map((t) => t.title)).toEqual([
+    "昨日逾期早",
+    "昨日逾期晚",
+    "晨跑",
+    "晚间复盘",
+    "无提醒今日",
+  ]);
+
+  const todos = [
+    TodoItemSchema.parse({
+      ...create("todos", "收集箱", "2026-12-25"),
+      dueDate: null,
+      dueTime: null,
+      createdAt: 1,
+    }),
+    TodoItemSchema.parse({
+      ...create("todos", "已完成早项", "2026-12-25"),
+      dueTime: "07:00",
+      status: "completed",
+      createdAt: 2,
+    }),
+    TodoItemSchema.parse({
+      ...create("todos", "今日全天", "2026-12-25"),
+      dueTime: null,
+      createdAt: 3,
+    }),
+    TodoItemSchema.parse({
+      ...create("todos", "今日下午", "2026-12-25"),
+      dueTime: "14:30",
+      createdAt: 4,
+    }),
+    TodoItemSchema.parse({
+      ...create("todos", "今日早会", "2026-12-25"),
+      dueTime: "09:00",
+      createdAt: 5,
+    }),
+    TodoItemSchema.parse({
+      ...create("todos", "昨日待办", "2026-12-24"),
+      dueTime: "18:00",
+      createdAt: 6,
+    }),
+  ];
+  expect([...todos].sort(compareTodosByTime).map((t) => t.title)).toEqual([
+    "昨日待办",
+    "今日早会",
+    "今日下午",
+    "今日全天",
+    "收集箱",
+    "已完成早项",
+  ]);
+
+  const rows = todayRows(
+    {
+      dailyTasks,
+      dailyTaskLogs: [],
+      todos,
+      specialDays: [],
+      hour: 0,
+      holidays: {},
+    },
+    date,
+  );
+  expect(rows.map((r) => r.item.title)).toEqual([
+    "昨日逾期早",
+    "昨日逾期晚",
+    "晨跑",
+    "今日早会",
+    "今日下午",
+    "晚间复盘",
+    "无提醒今日",
+    "今日全天",
+    "已完成早项",
+  ]);
+
+  // 时间优先于 sortOrder；今日已完成每日任务保留在底部已完成区；showOnWidget=false / archived / upcoming 被过滤
+  const doneDaily = DailyTaskSchema.parse({
+    ...create("dailyTasks", "今日已打卡早项", "2026-12-26"),
+    reminderTime: "06:30",
+    sortOrder: 0,
+    createdAt: 10,
+  });
+  const lateLowSort = DailyTaskSchema.parse({
+    ...create("dailyTasks", "高权重晚项", "2026-12-25"),
+    reminderTime: "22:00",
+    sortOrder: 0,
+    createdAt: 11,
+  });
+  const earlyHighSort = DailyTaskSchema.parse({
+    ...create("dailyTasks", "低权重早项", "2026-12-25"),
+    reminderTime: "07:00",
+    sortOrder: 99,
+    createdAt: 12,
+  });
+  const hiddenTodo = TodoItemSchema.parse({
+    ...create("todos", "隐藏待办", "2026-12-25"),
+    dueTime: "08:00",
+    showOnWidget: false,
+    createdAt: 13,
+  });
+  const upcomingDaily = DailyTaskSchema.parse({
+    ...create("dailyTasks", "未来任务", "2026-12-27"),
+    reminderTime: "06:00",
+    createdAt: 14,
+  });
+
+  const rows2 = todayRows(
+    {
+      dailyTasks: [doneDaily, lateLowSort, earlyHighSort, upcomingDaily],
+      dailyTaskLogs: [
+        {
+          id: `${doneDaily.id}:${date}`,
+          taskId: doneDaily.id,
+          targetDate: date,
+          completedAt: 1000,
+          createdAt: 1000,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      todos: [hiddenTodo],
+      specialDays: [],
+      hour: 0,
+      holidays: {},
+    },
+    date,
+  );
+  expect(rows2.map((r) => [r.item.title, r.done])).toEqual([
+    ["低权重早项", false],
+    ["高权重晚项", false],
+    ["今日已打卡早项", true],
+  ]);
+
+  // 月历视图查看非今日日期时，每日任务摘要也按时间升序排列
+  const futureA = DailyTaskSchema.parse({
+    ...create("dailyTasks", "未来晚项", "2026-12-28"),
+    reminderTime: "20:00",
+    createdAt: 1,
+  });
+  const futureB = DailyTaskSchema.parse({
+    ...create("dailyTasks", "未来早项", "2026-12-28"),
+    reminderTime: "08:30",
+    createdAt: 2,
+  });
+  const mRows = monthRows(
+    {
+      dailyTasks: [futureA, futureB],
+      dailyTaskLogs: [],
+      todos: [],
+      specialDays: [],
+      hour: 0,
+      holidays: {},
+    },
+    "2026-12-28",
+    date,
+  );
+  expect(mRows.summary).toEqual(["未来早项", "未来晚项"]);
 });

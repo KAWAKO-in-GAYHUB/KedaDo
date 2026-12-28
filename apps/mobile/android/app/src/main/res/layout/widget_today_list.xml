@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/today_widget_border"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:padding="1dp">
+
+    <LinearLayout
+        android:id="@+id/today_widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="@drawable/widget_inner_bg"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
+
+        <!-- 顶栏：今日待办 + 剩余数量 + 快速新建 -->
+        <LinearLayout
+            android:id="@+id/today_widget_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:id="@+id/today_widget_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="今日待办"
+                android:textColor="#181C24"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/today_widget_remaining"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:paddingLeft="7dp"
+                android:paddingRight="7dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="0 项待完成"
+                android:textColor="#525C70"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:background="@drawable/widget_pill_bg" />
+
+            <TextView
+                android:id="@+id/today_widget_btn_add"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingLeft="9dp"
+                android:paddingRight="9dp"
+                android:paddingTop="1.5dp"
+                android:paddingBottom="1.5dp"
+                android:text="+"
+                android:textColor="#2563EB"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:background="@drawable/widget_pill_bg" />
+        </LinearLayout>
+
+        <!-- 可滚动今日待办列表 -->
+        <ListView
+            android:id="@+id/today_widget_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="4dp"
+            android:listSelector="@android:color/transparent"
+            android:scrollbars="none" />
+
+        <!-- 空态提示 -->
+        <TextView
+            android:id="@+id/today_widget_empty"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="今天暂无安排"
+            android:textColor="#525C70"
+            android:textSize="12.5sp"
+            android:visibility="gone" />
+    </LinearLayout>
+</LinearLayout>

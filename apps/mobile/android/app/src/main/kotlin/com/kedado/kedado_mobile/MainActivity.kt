@@ -3,6 +3,8 @@ package com.kedado.kedado_mobile
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -17,13 +19,34 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     companion object {
         private const val THEME_CHANNEL = "com.kedado.kedado_mobile/theme"
-        private const val FALLBACK_VERSION = "0.1.1"
+        private const val REMINDER_CHANNEL = "com.kedado.kedado_mobile/reminders"
+        private const val NATIVE_EVENTS_CHANNEL = "com.kedado.kedado_mobile/native_events"
+        private const val FALLBACK_VERSION = "0.1.2"
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+
+        @Volatile
+        private var activeNativeEventsChannel: MethodChannel? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun notifyNativeDataChanged() {
+            val channel = activeNativeEventsChannel ?: return
+            mainHandler.post {
+                try {
+                    channel.invokeMethod("onNativeDataChanged", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private val hashExecutor = Executors.newSingleThreadExecutor()
+    private var nativeEventsChannel: MethodChannel? = null
 
     override fun onDestroy() {
+        if (activeNativeEventsChannel === nativeEventsChannel) {
+            activeNativeEventsChannel = null
+        }
+        nativeEventsChannel = null
         hashExecutor.shutdown()
         super.onDestroy()
     }
@@ -83,6 +106,67 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val channel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            NATIVE_EVENTS_CHANNEL,
+        )
+        nativeEventsChannel = channel
+        activeNativeEventsChannel = channel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, REMINDER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "scheduleAlarm" -> {
+                        val id = (call.argument<Number>("id"))?.toInt() ?: 0
+                        val triggerMs = (call.argument<Number>("triggerMs"))?.toLong() ?: 0L
+                        if (id <= 0 || triggerMs <= 0L) {
+                            result.error("INVALID_ALARM", "Invalid alarm id or triggerMs", null)
+                        } else {
+                            val alarm = NativeReminderAlarm(
+                                id = id,
+                                stableKey = call.argument<String>("stableKey") ?: "",
+                                title = call.argument<String>("title") ?: "刻答清单提醒",
+                                body = call.argument<String>("body") ?: "",
+                                triggerMs = triggerMs,
+                                eventDate = call.argument<String>("eventDate") ?: "",
+                                sourceType = call.argument<String>("sourceType") ?: "",
+                                sourceId = call.argument<String>("sourceId") ?: "",
+                                itemTitle = call.argument<String>("itemTitle") ?: "",
+                                baseTime = call.argument<String>("baseTime") ?: "",
+                                isSnooze = false,
+                            )
+                            val usedExact = KedaDoReminderManager.scheduleAlarm(applicationContext, alarm)
+                            result.success(usedExact)
+                        }
+                    }
+                    "cancelAlarm" -> {
+                        val id = (call.argument<Number>("id"))?.toInt() ?: 0
+                        if (id > 0) {
+                            KedaDoReminderManager.cancelAlarm(applicationContext, id)
+                        }
+                        result.success(null)
+                    }
+                    "cancelForItem" -> {
+                        val sourceType = call.argument<String>("sourceType") ?: ""
+                        val sourceId = call.argument<String>("sourceId") ?: ""
+                        val completedTargetDate = call.argument<String>("completedTargetDate")
+                            ?.takeIf { it.isNotBlank() }
+                        if (sourceType.isNotBlank() && sourceId.isNotBlank()) {
+                            KedaDoReminderManager.cancelAlarmsForCompletedItem(
+                                applicationContext,
+                                sourceType,
+                                sourceId,
+                                completedTargetDate,
+                                backupForUndo = false,
+                            )
+                        }
+                        result.success(null)
+                    }
+                    "getPendingAlarmIds" -> {
+                        result.success(KedaDoReminderManager.getPendingRegularAlarmIds(applicationContext))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, THEME_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

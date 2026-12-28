@@ -50,7 +50,7 @@ class _ParsedVersion {
 }
 
 class UpdateService {
-  static const String currentVersion = '0.1.1';
+  static const String currentVersion = '0.1.2';
   static const String repoUrl = 'https://github.com/KAWAKO-in-GAYHUB/KedaDo';
   static const String releasesPageUrl =
       'https://github.com/KAWAKO-in-GAYHUB/KedaDo/releases';

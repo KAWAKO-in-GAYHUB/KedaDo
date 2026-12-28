@@ -67,6 +67,9 @@ class KedaDoShell extends StatefulWidget {
 }
 
 class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
+  static const MethodChannel _nativeEventsChannel =
+      MethodChannel('com.kedado.kedado_mobile/native_events');
+
   int _tabIndex = 0;
   StreamSubscription<Uri?>? _widgetSub;
   Timer? _foregroundTimer;
@@ -78,6 +81,11 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.store.addListener(_onStoreChanged);
+    _nativeEventsChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onNativeDataChanged') {
+        await widget.store.reloadFromExternalChange();
+      }
+    });
     _initWidgetLinks();
     _startForegroundTimer();
     _onStoreChanged();
@@ -280,7 +288,11 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
 
   void _handleWidgetUri(Uri uri) {
     if (uri.scheme != 'kedado') return;
-    if (uri.host == 'day') {
+    if (uri.host == 'today') {
+      setState(() => _tabIndex = 0);
+    } else if (uri.host == 'todos') {
+      setState(() => _tabIndex = 1);
+    } else if (uri.host == 'day') {
       final date = uri.queryParameters['date'];
       if (date != null && KedaDateUtils.isValidDateStr(date)) {
         widget.store.selectDate(date);
@@ -318,21 +330,29 @@ class _KedaDoShellState extends State<KedaDoShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _startForegroundTimer();
-      unawaited(widget.store.refreshSystemAppearance());
-      unawaited(widget.store.verifyAlarmsOnResume());
-      if (widget.store.syncConfig.isConfigured) {
-        widget.store.syncNow(silent: true);
-      } else {
-        widget.store.checkDayRollover();
-      }
+      unawaited(_handleAppResumed());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _foregroundTimer?.cancel();
     }
   }
 
+  Future<void> _handleAppResumed() async {
+    await widget.store.refreshSystemAppearance();
+    await widget.store.reloadFromExternalChange(
+      forceVerifySystemPending: true,
+    );
+    if (!mounted) return;
+    if (widget.store.syncConfig.isConfigured) {
+      await widget.store.syncNow(silent: true);
+    } else {
+      await widget.store.checkDayRollover();
+    }
+  }
+
   @override
   void dispose() {
+    _nativeEventsChannel.setMethodCallHandler(null);
     widget.store.removeListener(_onStoreChanged);
     _foregroundTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);

@@ -128,10 +128,20 @@ export function buildMonthCalendarSnapshot(params: {
     reminderMap.set(dateStr, arr);
   };
 
-  // 1. 挂载非每日待办
-  for (const todo of params.todos) {
-    if (todo.deletedAt !== null || !todo.showOnWidget || !todo.dueDate) continue;
-    addReminder(todo.dueDate, {
+  // 1. 挂载非每日待办（同日内按未完成优先、时刻从早到晚排序）
+  const sortedTodos = params.todos
+    .filter((t) => t.deletedAt === null && t.showOnWidget && t.dueDate)
+    .sort((a, b) => {
+      const doneDiff = (a.status === 'completed' ? 1 : 0) - (b.status === 'completed' ? 1 : 0);
+      if (doneDiff !== 0) return doneDiff;
+      const dateDiff = (a.dueDate ?? '9999-99-99').localeCompare(b.dueDate ?? '9999-99-99');
+      if (dateDiff !== 0) return dateDiff;
+      const timeDiff = (a.dueTime || '99:99').localeCompare(b.dueTime || '99:99');
+      if (timeDiff !== 0) return timeDiff;
+      return a.createdAt - b.createdAt;
+    });
+  for (const todo of sortedTodos) {
+    addReminder(todo.dueDate!, {
       id: todo.id,
       kind: 'todo',
       title: todo.title,

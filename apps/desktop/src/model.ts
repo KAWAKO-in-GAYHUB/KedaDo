@@ -154,3 +154,45 @@ export function calendarPart(
   if (value === "") return k === "originYear" ? null : undefined;
   return +value;
 }
+
+const NO_DATE_KEY = "9999-99-99";
+const NO_TIME_KEY = "99:99";
+
+function dateSortKey(date?: string | null): string {
+  return date && date.length > 0 ? date : NO_DATE_KEY;
+}
+
+function timeSortKey(time?: string | null): string {
+  return time && time.length > 0 ? time : NO_TIME_KEY;
+}
+
+export function compareDateTimeAsc(
+  dateA?: string | null,
+  timeA?: string | null,
+  dateB?: string | null,
+  timeB?: string | null,
+): number {
+  const dateDiff = dateSortKey(dateA).localeCompare(dateSortKey(dateB));
+  if (dateDiff !== 0) return dateDiff;
+  return timeSortKey(timeA).localeCompare(timeSortKey(timeB));
+}
+
+export function compareDailyTasksByTime(a: DailyTask, b: DailyTask): number {
+  return (
+    compareDateTimeAsc(a.dueDate, a.reminderTime, b.dueDate, b.reminderTime) ||
+    a.sortOrder - b.sortOrder ||
+    a.createdAt - b.createdAt ||
+    a.title.localeCompare(b.title)
+  );
+}
+
+export function compareTodosByTime(a: TodoItem, b: TodoItem): number {
+  const aDone = a.status === "completed" ? 1 : 0;
+  const bDone = b.status === "completed" ? 1 : 0;
+  if (aDone !== bDone) return aDone - bDone;
+  return (
+    compareDateTimeAsc(a.dueDate, a.dueTime, b.dueDate, b.dueTime) ||
+    a.createdAt - b.createdAt ||
+    a.title.localeCompare(b.title)
+  );
+}

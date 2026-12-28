@@ -19,7 +19,9 @@ import 'package:kedado_mobile/data/update_service.dart';
 import 'package:kedado_mobile/features/common/update_install_dialog.dart';
 import 'package:kedado_mobile/features/daily/daily_page.dart';
 import 'package:kedado_mobile/features/settings/settings_page.dart';
+import 'package:kedado_mobile/features/todos/todos_page.dart';
 import 'package:kedado_mobile/main.dart';
+import 'package:kedado_mobile/platform/widget_bridge_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -2979,7 +2981,7 @@ void main() {
       expect(mainKt, contains('catch (_: IOException)'));
       expect(mainKt, contains('segments.none { it == "." || it == ".." }'));
       expect(mainKt, contains('SHA256_REGEX'));
-      expect(mainKt, contains('FALLBACK_VERSION = "0.1.1"'));
+      expect(mainKt, contains('FALLBACK_VERSION = "0.1.2"'));
 
       // 验证新版主图标资源在 Adaptive Icon、5 档 mipmap 与 Flutter 资产中均已配置齐全且宽高合法
       void expectPngSize(String relPath, int expectedPx) {
@@ -3035,6 +3037,348 @@ void main() {
         );
       }
       expectPngSize('assets/images/app_icon.png', 256);
+    });
+
+    test('Time sorting (date/hour/minute), Today Widget aggregation, and Android manifest/popup/widget wiring', () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await LocalDb.open(customPath: ':memory:');
+      final store = AppStore(db: db);
+      try {
+        await store.loadLocalOnly();
+        final t = store.today;
+        final yesterday = KedaDateUtils.addDays(t, -1);
+        final tomorrow = KedaDateUtils.addDays(t, 1);
+
+        // 每日清单乱序写入（含逾期、今日不同时刻、无提醒时间）
+        await db.upsertDailyTask(DailyTask(
+          id: 'd-notime',
+          title: '今日无提醒',
+          dueDate: t,
+          reminderTime: null,
+          createdAt: 1,
+          updatedAt: 1,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'd-late',
+          title: '今日晚间',
+          dueDate: t,
+          reminderTime: '21:15',
+          createdAt: 2,
+          updatedAt: 2,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'd-early',
+          title: '今日早晨',
+          dueDate: t,
+          reminderTime: '07:30',
+          createdAt: 3,
+          updatedAt: 3,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'd-over-late',
+          title: '逾期晚',
+          dueDate: yesterday,
+          reminderTime: '19:00',
+          createdAt: 4,
+          updatedAt: 4,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'd-over-early',
+          title: '逾期早',
+          dueDate: yesterday,
+          reminderTime: '08:00',
+          createdAt: 5,
+          updatedAt: 5,
+        ));
+
+        // 待办乱序写入（含逾期、今日不同时刻、全天、明天、无日期、已完成）
+        await db.upsertTodo(const TodoItem(
+          id: 't-inbox',
+          title: '无日期',
+          createdAt: 1,
+          updatedAt: 1,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-done',
+          title: '今日已完成',
+          dueDate: t,
+          dueTime: '06:00',
+          isAllDay: false,
+          status: TodoStatus.completed,
+          createdAt: 2,
+          updatedAt: 2,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-allday',
+          title: '今日全天',
+          dueDate: t,
+          dueTime: null,
+          createdAt: 3,
+          updatedAt: 3,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-pm',
+          title: '今日下午',
+          dueDate: t,
+          dueTime: '15:00',
+          isAllDay: false,
+          createdAt: 4,
+          updatedAt: 4,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-am',
+          title: '今日上午',
+          dueDate: t,
+          dueTime: '09:30',
+          isAllDay: false,
+          createdAt: 5,
+          updatedAt: 5,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-tmr',
+          title: '明天待办',
+          dueDate: tomorrow,
+          dueTime: '10:00',
+          isAllDay: false,
+          createdAt: 6,
+          updatedAt: 6,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 't-over',
+          title: '昨日待办',
+          dueDate: yesterday,
+          dueTime: '18:00',
+          isAllDay: false,
+          createdAt: 7,
+          updatedAt: 7,
+        ));
+
+        await store.reloadFromExternalChange();
+
+        expect(
+          store.overdueDaily.map((e) => e.task.title).toList(),
+          ['逾期早', '逾期晚'],
+        );
+        expect(
+          store.dueTodayDaily.map((e) => e.task.title).toList(),
+          ['今日早晨', '今日晚间', '今日无提醒'],
+        );
+        expect(
+          store.pendingTodos.map((e) => e.title).toList(),
+          ['昨日待办', '今日上午', '今日下午', '今日全天', '明天待办', '无日期'],
+        );
+        expect(
+          store.allTodos.last.title,
+          '今日已完成',
+        );
+
+        // 今日待办小组件汇总与时间排序（每日逾期+今日 + 待办今日到期，未完成在前、已完成在后）
+        final widgetItems = WidgetBridgeService.buildTodayWidgetItems(
+          today: t,
+          dailyTasks: await db.listDailyTasks(),
+          completedTodayTaskIds: await db.listCompletedTodayTaskIds(t),
+          todos: await db.listTodos(),
+        );
+        expect(
+          widgetItems.map((e) => e.title).toList(),
+          [
+            '逾期早',
+            '逾期晚',
+            '今日早晨',
+            '今日上午',
+            '今日下午',
+            '今日晚间',
+            '今日无提醒',
+            '今日全天',
+            '今日已完成',
+          ],
+        );
+
+        // 提醒引擎应携带 sourceId / itemTitle / baseTime 供通知弹窗完成和延迟提醒使用
+        final remEvents = ReminderEngine.expandUpcoming(
+          dailyTasks: [
+            DailyTask(
+              id: 'd-rem',
+              title: '喝水',
+              dueDate: tomorrow,
+              reminderTime: '08:45',
+              reminders: const [
+                ReminderRule(triggerType: ReminderTriggerType.onTime),
+              ],
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+          ],
+          todos: [
+            TodoItem(
+              id: 't-rem',
+              title: '寄快递',
+              dueDate: tomorrow,
+              dueTime: '14:20',
+              isAllDay: false,
+              reminders: const [
+                ReminderRule(triggerType: ReminderTriggerType.onTime),
+              ],
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+          ],
+          specialDays: const [],
+          now: DateTime.now(),
+          horizonDays: 3,
+        );
+        final dailyEvt =
+            remEvents.firstWhere((e) => e.sourceType == 'daily_task');
+        expect(dailyEvt.sourceId, 'd-rem');
+        expect(dailyEvt.itemTitle, '喝水');
+        expect(dailyEvt.baseTime, '08:45');
+        final todoEvt = remEvents.firstWhere((e) => e.sourceType == 'todo');
+        expect(todoEvt.sourceId, 't-rem');
+        expect(todoEvt.itemTitle, '寄快递');
+        expect(todoEvt.baseTime, '14:20');
+
+        // 校验 Android 清单已注册今日待办小组件、原生提醒接收器与透明弹窗 Activity
+        final manifest =
+            File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+        expect(manifest, contains('KedaDoTodayWidgetProvider'));
+        expect(manifest, contains('KedaDoTodayWidgetService'));
+        expect(manifest, contains('ReminderActionActivity'));
+        expect(manifest, contains('ReminderAlarmReceiver'));
+        expect(manifest, contains('KedaDoReminderDialogTheme'));
+
+        // 验证 LocalDb SQL ORDER BY 直接按时间排序（无时分排同日末尾）
+        expect(
+          (await db.listDailyTasks()).map((e) => e.title).toList(),
+          ['逾期早', '逾期晚', '今日早晨', '今日晚间', '今日无提醒'],
+        );
+
+        // 验证全天待办配置 beforeDays + timeOfDay 时，baseTime 优先采用 rule.timeOfDay
+        final customTimeTodoEvts = ReminderEngine.expandUpcoming(
+          dailyTasks: const [],
+          todos: [
+            TodoItem(
+              id: 't-allday-rule',
+              title: '全天自定义提醒',
+              dueDate: KedaDateUtils.addDays(t, 2),
+              dueTime: null,
+              isAllDay: true,
+              reminders: const [
+                ReminderRule(
+                  triggerType: ReminderTriggerType.beforeDays,
+                  offsetValue: 1,
+                  timeOfDay: '20:15',
+                ),
+              ],
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+          ],
+          specialDays: const [],
+          now: DateTime.now(),
+          horizonDays: 5,
+        );
+        expect(customTimeTodoEvts.first.baseTime, '20:15');
+      } finally {
+        store.dispose();
+        await db.close();
+      }
+    });
+
+    testWidgets('DailyPage and TodosPage render cards in chronological visual order', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late LocalDb db;
+      late AppStore store;
+      await tester.runAsync(() async {
+        db = await LocalDb.open(customPath: ':memory:');
+        store = AppStore(db: db, dynamicSeedLoader: () async => null);
+        await store.loadLocalOnly();
+        final t = store.today;
+        await db.upsertDailyTask(DailyTask(
+          id: 'ui-d-notime',
+          title: '每日无时间',
+          dueDate: t,
+          reminderTime: null,
+          sortOrder: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'ui-d-late',
+          title: '每日晚21点',
+          dueDate: t,
+          reminderTime: '21:00',
+          sortOrder: 1,
+          createdAt: 2,
+          updatedAt: 2,
+        ));
+        await db.upsertDailyTask(DailyTask(
+          id: 'ui-d-early',
+          title: '每日早07点',
+          dueDate: t,
+          reminderTime: '07:00',
+          sortOrder: 99,
+          createdAt: 3,
+          updatedAt: 3,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 'ui-t-allday',
+          title: '待办全天',
+          dueDate: t,
+          dueTime: null,
+          createdAt: 1,
+          updatedAt: 1,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 'ui-t-late',
+          title: '待办下午16点',
+          dueDate: t,
+          dueTime: '16:00',
+          isAllDay: false,
+          createdAt: 2,
+          updatedAt: 2,
+        ));
+        await db.upsertTodo(TodoItem(
+          id: 'ui-t-early',
+          title: '待办上午09点',
+          dueDate: t,
+          dueTime: '09:00',
+          isAllDay: false,
+          createdAt: 3,
+          updatedAt: 3,
+        ));
+        await store.reloadFromExternalChange();
+      });
+
+      try {
+        await tester.pumpWidget(MaterialApp(
+          theme: store.lightThemeData,
+          home: DailyPage(store: store),
+        ));
+        await tester.pumpAndSettle();
+
+        final yDailyEarly = tester.getTopLeft(find.text('每日早07点')).dy;
+        final yDailyLate = tester.getTopLeft(find.text('每日晚21点')).dy;
+        final yDailyNoTime = tester.getTopLeft(find.text('每日无时间')).dy;
+        expect(yDailyEarly, lessThan(yDailyLate));
+        expect(yDailyLate, lessThan(yDailyNoTime));
+
+        await tester.pumpWidget(MaterialApp(
+          theme: store.lightThemeData,
+          home: TodosPage(store: store),
+        ));
+        await tester.pumpAndSettle();
+
+        final yTodoEarly = tester.getTopLeft(find.text('待办上午09点')).dy;
+        final yTodoLate = tester.getTopLeft(find.text('待办下午16点')).dy;
+        final yTodoAllDay = tester.getTopLeft(find.text('待办全天')).dy;
+        expect(yTodoEarly, lessThan(yTodoLate));
+        expect(yTodoLate, lessThan(yTodoAllDay));
+      } finally {
+        await tester.runAsync(() async {
+          store.dispose();
+          await db.close();
+        });
+      }
     });
   });
 }

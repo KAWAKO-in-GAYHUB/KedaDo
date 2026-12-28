@@ -345,6 +345,7 @@ class AppThemeTokens extends ThemeExtension<AppThemeTokens> {
       'holidayOffColor': toHex(holidayOffGreen),
       'holidayWorkColor': toHex(holidayWorkGray),
       'festivalColor': toHex(overdueRed),
+      'overdueColor': toHex(overdueRed),
       'isDark': isDark ? 'true' : 'false',
     };
   }

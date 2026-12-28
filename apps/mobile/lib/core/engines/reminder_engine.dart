@@ -12,6 +12,9 @@ class ScheduledReminderEvent {
     required this.triggerAt,
     required this.eventDate,
     required this.sourceType,
+    this.sourceId = '',
+    this.itemTitle = '',
+    this.baseTime,
   });
 
   final String stableKey;
@@ -20,6 +23,9 @@ class ScheduledReminderEvent {
   final DateTime triggerAt;
   final String eventDate;
   final String sourceType;
+  final String sourceId;
+  final String itemTitle;
+  final String? baseTime;
 }
 
 class ReminderEngine {
@@ -125,6 +131,9 @@ class ReminderEngine {
               triggerAt: trigger,
               eventDate: d,
               sourceType: 'daily_task',
+              sourceId: task.id,
+              itemTitle: task.title,
+              baseTime: task.reminderTime,
             ),
           );
         }
@@ -151,6 +160,9 @@ class ReminderEngine {
             triggerAt: trigger,
             eventDate: todo.dueDate!,
             sourceType: 'todo',
+            sourceId: todo.id,
+            itemTitle: todo.title,
+            baseTime: rule.timeOfDay ?? baseTime,
           ),
         );
       }
@@ -187,6 +199,9 @@ class ReminderEngine {
                   triggerAt: trigger,
                   eventDate: occ.nextOccurrenceDate,
                   sourceType: 'special_day_countdown',
+                  sourceId: item.id,
+                  itemTitle: item.title,
+                  baseTime: item.defaultReminderTime,
                 ),
               );
             }
@@ -216,6 +231,9 @@ class ReminderEngine {
                   triggerAt: trigger,
                   eventDate: m.date,
                   sourceType: 'special_day_cumulative',
+                  sourceId: item.id,
+                  itemTitle: item.title,
+                  baseTime: item.defaultReminderTime,
                 ),
               );
             }

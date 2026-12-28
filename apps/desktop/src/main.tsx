@@ -25,6 +25,8 @@ import {
   canUndoCatchup,
   latestLog,
   transition,
+  compareDailyTasksByTime,
+  compareTodosByTime,
   type Data,
   type Kind,
   type Item,
@@ -282,7 +284,7 @@ function App() {
     [syncMismatch, setSyncMismatch] = useState(""),
     [editorDirty, setEditorDirty] = useState(false),
     [lastAutoSyncError, setLastAutoSyncError] = useState(""),
-    [version, setVersion] = useState("0.1.1"),
+    [version, setVersion] = useState("0.1.2"),
     [settingsTab, setSettingsTab] = useState<"general" | "appearance">(
       "general",
     ),
@@ -695,6 +697,15 @@ function App() {
   const events = cells.find((c) => c.date === date)?.reminders ?? [];
   const overview = page === 0 || page === 4;
   const holidayOverrides = mergeHolidays(data.holidays);
+  const dailyBucket = (x: {
+    task: { isArchived: boolean };
+    state: "overdue" | "due_today" | "completed_today" | "upcoming";
+  }) => {
+    if (x.task.isArchived) return 3;
+    if (x.state === "overdue" || x.state === "due_today") return 0;
+    if (x.state === "completed_today") return 1;
+    return 2;
+  };
   const daily = data.dailyTasks
     .map((task) => {
       const logs = data.dailyTaskLogs.filter((l) => l.taskId === task.id);
@@ -717,11 +728,15 @@ function App() {
     )
     .sort(
       (a, b) =>
-        b.overdueDays - a.overdueDays || a.task.sortOrder - b.task.sortOrder,
+        dailyBucket(a) - dailyBucket(b) ||
+        compareDailyTasksByTime(
+          a.completedToday ? { ...a.task, dueDate: today } : a.task,
+          b.completedToday ? { ...b.task, dueDate: today } : b.task,
+        ),
     );
-  const todos = data.todos.filter(
-    (t) => page === 2 || (overview && t.dueDate === date),
-  );
+  const todos = data.todos
+    .filter((t) => page === 2 || (overview && t.dueDate === date))
+    .sort(compareTodosByTime);
   const special = data.specialDays.filter(
     (s) =>
       page === 3 ||
@@ -1098,12 +1113,17 @@ function App() {
                         : x.state === "upcoming"
                           ? "下次 " + x.task.dueDate
                           : x.task.dueDate;
+                  const infoParts = [
+                    x.task.repeatType && x.task.repeatType !== "daily"
+                      ? repeatText
+                      : "",
+                    stateText,
+                    x.task.reminderTime ?? "",
+                  ].filter(Boolean);
                   return row(
                     "dailyTasks",
                     x.task,
-                    x.task.repeatType && x.task.repeatType !== "daily"
-                      ? `${repeatText} · ${stateText}`
-                      : stateText,
+                    infoParts.join(" · "),
                     x.completedToday,
                     x.task.isArchived || x.state === "upcoming",
                     x.undo && !x.task.isArchived,

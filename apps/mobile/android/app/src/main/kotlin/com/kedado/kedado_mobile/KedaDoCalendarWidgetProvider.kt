@@ -47,6 +47,19 @@ class KedaDoCalendarWidgetProvider : HomeWidgetProvider() {
         private const val KEY_MONTHS_BY_YM = "kedado_calendar_months_by_ym_json"
         private const val KEY_FALLBACK_MONTH = "kedado_calendar_month_json"
         private const val KEY_WIDGET_THEME = "kedado_widget_theme_json"
+
+        fun refreshAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, KedaDoCalendarWidgetProvider::class.java),
+            )
+            if (ids.isEmpty()) return
+            val intent = Intent(context, KedaDoCalendarWidgetProvider::class.java).apply {
+                action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+            }
+            context.sendBroadcast(intent)
+        }
     }
 
     private data class WidgetColorSet(

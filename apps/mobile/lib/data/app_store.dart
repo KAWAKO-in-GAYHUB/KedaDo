@@ -211,16 +211,87 @@ class AppStore extends ChangeNotifier {
     super.dispose();
   }
 
-  List<DailyTaskPresentation> get dailyPresentations => _dailyTasks
-      .map(
-        (t) => DailyEngine.evaluate(
-          t,
-          today,
-          completedTodayLog: _completedTodayTaskIds.contains(t.id),
-          holidayOverrides: _holidayOverrides,
-        ),
-      )
-      .toList();
+  static const String _noDateSortKey = '9999-99-99';
+  static const String _noTimeSortKey = '99:99';
+
+  static int compareDateTimeAsc(
+    String? dateA,
+    String? timeA,
+    String? dateB,
+    String? timeB,
+  ) {
+    final dA = (dateA != null && dateA.isNotEmpty) ? dateA : _noDateSortKey;
+    final dB = (dateB != null && dateB.isNotEmpty) ? dateB : _noDateSortKey;
+    final dateDiff = dA.compareTo(dB);
+    if (dateDiff != 0) return dateDiff;
+    final tA = (timeA != null && timeA.isNotEmpty) ? timeA : _noTimeSortKey;
+    final tB = (timeB != null && timeB.isNotEmpty) ? timeB : _noTimeSortKey;
+    return tA.compareTo(tB);
+  }
+
+  static int compareDailyTasksByTime(
+    DailyTask a,
+    DailyTask b, {
+    String? overrideDateA,
+    String? overrideDateB,
+  }) {
+    final dtDiff = compareDateTimeAsc(
+      overrideDateA ?? a.dueDate,
+      a.reminderTime,
+      overrideDateB ?? b.dueDate,
+      b.reminderTime,
+    );
+    if (dtDiff != 0) return dtDiff;
+    final orderDiff = a.sortOrder.compareTo(b.sortOrder);
+    if (orderDiff != 0) return orderDiff;
+    final createdDiff = a.createdAt.compareTo(b.createdAt);
+    if (createdDiff != 0) return createdDiff;
+    return a.title.compareTo(b.title);
+  }
+
+  static int compareTodosByTime(TodoItem a, TodoItem b) {
+    final aDone = a.status == TodoStatus.completed ? 1 : 0;
+    final bDone = b.status == TodoStatus.completed ? 1 : 0;
+    if (aDone != bDone) return aDone.compareTo(bDone);
+    final dtDiff = compareDateTimeAsc(
+      a.dueDate,
+      a.dueTime,
+      b.dueDate,
+      b.dueTime,
+    );
+    if (dtDiff != 0) return dtDiff;
+    final createdDiff = a.createdAt.compareTo(b.createdAt);
+    if (createdDiff != 0) return createdDiff;
+    return a.title.compareTo(b.title);
+  }
+
+  List<DailyTaskPresentation> get dailyPresentations {
+    final list = _dailyTasks
+        .map(
+          (t) => DailyEngine.evaluate(
+            t,
+            today,
+            completedTodayLog: _completedTodayTaskIds.contains(t.id),
+            holidayOverrides: _holidayOverrides,
+          ),
+        )
+        .toList();
+    list.sort((a, b) {
+      final aDate = a.state == DailyTaskViewState.completedToday
+          ? today
+          : a.task.dueDate;
+      final bDate = b.state == DailyTaskViewState.completedToday
+          ? today
+          : b.task.dueDate;
+      return compareDailyTasksByTime(
+        a.task,
+        b.task,
+        overrideDateA: aDate,
+        overrideDateB: bDate,
+      );
+    });
+    return list;
+  }
 
   List<DailyTaskPresentation> get overdueDaily => dailyPresentations
       .where((p) => p.state == DailyTaskViewState.overdue)
@@ -238,11 +309,13 @@ class AppStore extends ChangeNotifier {
       .where((p) => p.state == DailyTaskViewState.upcoming)
       .toList();
 
-  List<TodoItem> get allTodos => _todos;
+  List<TodoItem> get allTodos => [..._todos]..sort(compareTodosByTime);
   List<TodoItem> get pendingTodos =>
-      _todos.where((t) => t.status == TodoStatus.pending).toList();
+      _todos.where((t) => t.status == TodoStatus.pending).toList()
+        ..sort(compareTodosByTime);
   List<TodoItem> get completedTodos =>
-      _todos.where((t) => t.status == TodoStatus.completed).toList();
+      _todos.where((t) => t.status == TodoStatus.completed).toList()
+        ..sort(compareTodosByTime);
 
   /// 与服务端排序一致：按 min(倒数剩余天数, 下一个累计里程碑剩余天数) 升序
   List<SpecialDayEvaluation> get evaluatedSpecialDays {
@@ -412,6 +485,17 @@ class AppStore extends ChangeNotifier {
         darkTokens: currentDark,
         brightnessMode: currentMode,
       );
+      await WidgetBridgeService.instance.syncTodayWidget(
+        today: t,
+        dailyTasks: _dailyTasks,
+        completedTodayTaskIds: _completedTodayTaskIds,
+        todos: _todos,
+        holidayOverrides: _holidayOverrides,
+        tokens: currentTokens,
+        lightTokens: currentLight,
+        darkTokens: currentDark,
+        brightnessMode: currentMode,
+      );
       if (syncEpoch == _widgetSyncEpoch) {
         _lastSyncedWidgetThemeSignature = sig;
       }
@@ -489,6 +573,27 @@ class AppStore extends ChangeNotifier {
     }
   }
 
+  /// 响应桌面小组件或通知弹窗在原生层直接修改 SQLite 后的状态回流，刷新内存、提醒、小组件并按需触发云端同步
+  Future<void> reloadFromExternalChange({
+    bool forceVerifySystemPending = true,
+  }) async {
+    if (_disposed || !db.isOpen) return;
+    try {
+      await _reloadFromDb();
+      if (_disposed || !db.isOpen) return;
+      await _refreshPlatformSideEffects(
+        forceVerifySystemPending: forceVerifySystemPending,
+      );
+      if (_disposed || !db.isOpen) return;
+      if (await db.hasDirtyChanges()) {
+        _scheduleAutoSync();
+      }
+    } catch (e) {
+      if (_disposed || !db.isOpen) return;
+      debugPrint('[KedaDo] External change reload warning: $e');
+    }
+  }
+
   /// 检测是否跨天（同时服务纯离线用户与在线用户），跨天时自动刷新 UI、闹钟与小组件
   Future<bool> checkDayRollover() async {
     final currentToday = today;
@@ -504,11 +609,22 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> _reloadFromDb() async {
-    _dailyTasks = await db.listDailyTasks();
-    _completedTodayTaskIds = await db.listCompletedTodayTaskIds(today);
-    _todos = await db.listTodos();
-    _specialDays = await db.listSpecialDays();
-    _holidayOverrides = await db.getHolidayOverrides();
+    if (_disposed || !db.isOpen) return;
+    final dailyTasks = await db.listDailyTasks();
+    if (_disposed || !db.isOpen) return;
+    final completedIds = await db.listCompletedTodayTaskIds(today);
+    if (_disposed || !db.isOpen) return;
+    final todos = await db.listTodos();
+    if (_disposed || !db.isOpen) return;
+    final specialDays = await db.listSpecialDays();
+    if (_disposed || !db.isOpen) return;
+    final holidays = await db.getHolidayOverrides();
+    if (_disposed) return;
+    _dailyTasks = dailyTasks;
+    _completedTodayTaskIds = completedIds;
+    _todos = todos;
+    _specialDays = specialDays;
+    _holidayOverrides = holidays;
     _dataVersion++;
     notifyListeners();
   }
@@ -533,6 +649,17 @@ class AppStore extends ChangeNotifier {
       today: t,
       todos: _todos,
       specialDays: _specialDays,
+      holidayOverrides: _holidayOverrides,
+      tokens: resolvedTokens(),
+      lightTokens: lightTokens,
+      darkTokens: darkTokens,
+      brightnessMode: _brightnessMode,
+    );
+    await WidgetBridgeService.instance.syncTodayWidget(
+      today: t,
+      dailyTasks: _dailyTasks,
+      completedTodayTaskIds: _completedTodayTaskIds,
+      todos: _todos,
       holidayOverrides: _holidayOverrides,
       tokens: resolvedTokens(),
       lightTokens: lightTokens,
@@ -696,6 +823,11 @@ class AppStore extends ChangeNotifier {
       updatedAt: versionNow,
     );
     await db.completeDailyTaskTxn(updated, log);
+    await NotificationService.instance.cancelForItem(
+      sourceType: 'daily_task',
+      sourceId: task.id,
+      completedTargetDate: result.completedTargetDate,
+    );
     await _reloadFromDb();
     await _refreshPlatformSideEffects();
     _scheduleAutoSync();
@@ -735,6 +867,10 @@ class AppStore extends ChangeNotifier {
     final now = _nextWriteTs(task.updatedAt);
     await db.upsertDailyTask(
       task.copyWith(deletedAt: () => now, updatedAt: now),
+    );
+    await NotificationService.instance.cancelForItem(
+      sourceType: 'daily_task',
+      sourceId: task.id,
     );
     await _reloadFromDb();
     await _refreshPlatformSideEffects();
@@ -808,6 +944,12 @@ class AppStore extends ChangeNotifier {
         updatedAt: now,
       ),
     );
+    if (nextStatus == TodoStatus.completed) {
+      await NotificationService.instance.cancelForItem(
+        sourceType: 'todo',
+        sourceId: todo.id,
+      );
+    }
     await _reloadFromDb();
     await _refreshPlatformSideEffects();
     _scheduleAutoSync();
@@ -817,6 +959,10 @@ class AppStore extends ChangeNotifier {
     final now = _nextWriteTs(todo.updatedAt);
     await db.upsertTodo(
       todo.copyWith(deletedAt: () => now, updatedAt: now),
+    );
+    await NotificationService.instance.cancelForItem(
+      sourceType: 'todo',
+      sourceId: todo.id,
     );
     await _reloadFromDb();
     await _refreshPlatformSideEffects();

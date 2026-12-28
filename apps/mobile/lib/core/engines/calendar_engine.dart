@@ -171,11 +171,23 @@ class CalendarEngine {
       reminderMap.putIfAbsent(dateStr, () => []).add(r);
     }
 
-    // 1. 非每日待办
-    for (final todo in todos) {
-      if (todo.deletedAt != null || !todo.showOnWidget || todo.dueDate == null) {
-        continue;
-      }
+    // 1. 非每日待办（同日内按未完成优先、时刻从早到晚排序）
+    final sortedTodos = todos
+        .where((t) => t.deletedAt == null && t.showOnWidget && t.dueDate != null)
+        .toList()
+      ..sort((a, b) {
+        final doneDiff = (a.status == TodoStatus.completed ? 1 : 0)
+            .compareTo(b.status == TodoStatus.completed ? 1 : 0);
+        if (doneDiff != 0) return doneDiff;
+        final dateDiff = a.dueDate!.compareTo(b.dueDate!);
+        if (dateDiff != 0) return dateDiff;
+        final tA = (a.dueTime != null && a.dueTime!.isNotEmpty) ? a.dueTime! : '99:99';
+        final tB = (b.dueTime != null && b.dueTime!.isNotEmpty) ? b.dueTime! : '99:99';
+        final timeDiff = tA.compareTo(tB);
+        if (timeDiff != 0) return timeDiff;
+        return a.createdAt.compareTo(b.createdAt);
+      });
+    for (final todo in sortedTodos) {
       addReminder(
         todo.dueDate!,
         CalendarCellReminder(

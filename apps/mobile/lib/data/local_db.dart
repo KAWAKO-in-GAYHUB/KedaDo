@@ -370,6 +370,8 @@ class LocalDb {
     }
   }
 
+  bool get isOpen => _db.isOpen;
+
   Future<void> close() => _db.close();
 
   static String deterministicLogId(String taskId, String targetDate) =>
@@ -393,7 +395,8 @@ class LocalDb {
     final rows = await _db.query(
       'daily_tasks',
       where: includeDeleted ? null : 'deleted_at IS NULL AND is_archived = 0',
-      orderBy: 'sort_order ASC, created_at ASC',
+      orderBy:
+          "due_date ASC, CASE WHEN reminder_time IS NULL OR reminder_time = '' THEN 1 ELSE 0 END ASC, reminder_time ASC, sort_order ASC, created_at ASC",
     );
     return rows.map(DailyTask.fromDbRow).toList();
   }
@@ -593,7 +596,7 @@ class LocalDb {
       'todos',
       where: includeDeleted ? null : 'deleted_at IS NULL',
       orderBy:
-          'CASE WHEN due_date IS NULL THEN 1 ELSE 0 END ASC, due_date ASC, due_time ASC, created_at ASC',
+          "CASE WHEN due_date IS NULL OR due_date = '' THEN 1 ELSE 0 END ASC, due_date ASC, CASE WHEN due_time IS NULL OR due_time = '' THEN 1 ELSE 0 END ASC, due_time ASC, created_at ASC",
     );
     return rows.map(TodoItem.fromDbRow).toList();
   }

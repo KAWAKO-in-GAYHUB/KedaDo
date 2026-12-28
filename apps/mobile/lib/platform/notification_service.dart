@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
@@ -13,15 +14,19 @@ class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
 
+  static const MethodChannel _nativeReminderChannel =
+      MethodChannel('com.kedado.kedado_mobile/reminders');
+
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  Future<int> _rescheduleChain = Future<int>.value(0);
 
   static const String channelId = 'kedado_reminders_high';
   static const String channelName = '刻答清单提醒';
   static const String channelDescription = '每日清单、待办事项、生日与纪念日定时提醒';
-  static const String _kScheduledSnapshotKey = 'kedado_scheduled_alarms_v2';
-  static const String _kMigratedV2Key = 'kedado_alarms_migrated_v2';
+  static const String _kScheduledSnapshotKey = 'kedado_scheduled_alarms_v3';
+  static const String _kMigratedV3Key = 'kedado_alarms_migrated_v3';
 
   Future<void> init() async {
     if (_initialized || !(Platform.isAndroid || Platform.isIOS)) return;
@@ -96,12 +101,53 @@ class NotificationService {
     }
   }
 
-  /// 差异化增量调度：
+  /// 取消指定任务/待办的已弹出通知与关联推迟/未触发闹钟（App 内完成、删除或修改时调用）
+  Future<void> cancelForItem({
+    required String sourceType,
+    required String sourceId,
+    String? completedTargetDate,
+  }) async {
+    if (!Platform.isAndroid || sourceId.isEmpty) return;
+    try {
+      await _nativeReminderChannel.invokeMethod<void>('cancelForItem', {
+        'sourceType': sourceType,
+        'sourceId': sourceId,
+        'completedTargetDate': completedTargetDate ?? '',
+      });
+    } catch (e) {
+      debugPrint('[KedaDo] cancelForItem warning: $e');
+    }
+  }
+
+  /// 差异化增量调度（串行互斥，避免切前台并发竞态覆写快照或重注册已完成闹钟）：
   /// 1. 通过 LocalDb 分配持久化唯一整型 ID（永不碰撞，永不撞测试通知 999001）
-  /// 2. 仅取消「尚未到点（prevTriggerMs > nowMs）」且已移除/变更的未来闹钟，
-  ///    绝不对已到点弹出的通知调用 cancel(id) 以免撤回状态栏未读提醒！
-  /// 3. 跟踪 exact 权限状态与系统 pendingNotificationRequests 核对：获得精确闹钟授权或系统清空后自动重排补齐。
+  /// 2. Android 端使用原生 KedaDoReminderManager 调度定时提醒，点击每日清单/待办通知弹出轻量操作弹窗（完成 / 稍后提醒）而非直接进入 App；
+  /// 3. 仅取消「尚未到点（prevTriggerMs > nowMs）」且已移除/变更的未来闹钟，绝不误撤已弹出在状态栏的未读通知。
   Future<int> rescheduleDiff({
+    required LocalDb db,
+    required List<DailyTask> dailyTasks,
+    required List<TodoItem> todos,
+    required List<SpecialDay> specialDays,
+    required int dayRolloverHour,
+    Map<int, HolidayYearSchedule>? holidayOverrides,
+    bool forceVerifySystemPending = false,
+  }) {
+    final next = _rescheduleChain.catchError((_) => 0).then(
+          (_) => _rescheduleDiffImpl(
+            db: db,
+            dailyTasks: dailyTasks,
+            todos: todos,
+            specialDays: specialDays,
+            dayRolloverHour: dayRolloverHour,
+            holidayOverrides: holidayOverrides,
+            forceVerifySystemPending: forceVerifySystemPending,
+          ),
+        );
+    _rescheduleChain = next;
+    return next;
+  }
+
+  Future<int> _rescheduleDiffImpl({
     required LocalDb db,
     required List<DailyTask> dailyTasks,
     required List<TodoItem> todos,
@@ -116,12 +162,12 @@ class NotificationService {
 
     final prefs = await SharedPreferences.getInstance();
 
-    // 一次性从 v1 迁移：清理旧版 hashCode 方式注册的幽灵闹钟，后续永不再调 cancelAll()
-    if (prefs.getBool(_kMigratedV2Key) != true) {
+    // 一次性从旧版插件闹钟迁移至 v3（Android 原生自定义通知弹窗接收器），避免新旧重复触发
+    if (prefs.getBool(_kMigratedV3Key) != true) {
       try {
         await _plugin.cancelAll();
       } catch (_) {}
-      await prefs.setBool(_kMigratedV2Key, true);
+      await prefs.setBool(_kMigratedV3Key, true);
     }
 
     final now = DateTime.now();
@@ -143,16 +189,20 @@ class NotificationService {
       capped.map((e) => e.stableKey).toList(),
     );
 
-    // 若要求核对系统挂起闹钟（冷启动/切回前台/权限变更），获取系统实际挂起 ID 集合防脱节
     Set<int>? systemPendingIds;
     if (forceVerifySystemPending) {
       try {
-        final pending = await _plugin.pendingNotificationRequests();
-        systemPendingIds = pending.map((p) => p.id).toSet();
+        if (Platform.isAndroid) {
+          final rawIds = await _nativeReminderChannel
+              .invokeListMethod<int>('getPendingAlarmIds');
+          systemPendingIds = (rawIds ?? const <int>[]).toSet();
+        } else {
+          final pending = await _plugin.pendingNotificationRequests();
+          systemPendingIds = pending.map((p) => p.id).toSet();
+        }
       } catch (_) {}
     }
 
-    // 读取上次已调度快照：stableKey -> { id, triggerMs, title, body, exact }
     final prevRaw = prefs.getString(_kScheduledSnapshotKey);
     final prevMap = <String, Map<String, dynamic>>{};
     if (prevRaw != null && prevRaw.isNotEmpty) {
@@ -168,13 +218,12 @@ class NotificationService {
       for (final e in capped) e.stableKey: e,
     };
 
-    // 1. 仅取消「尚未触发」且已移除或触发时间/文案变动的未来闹钟（绝不误撤已弹出在状态栏的通知）
+    // 1. 仅取消「尚未触发」且已移除或触发时间/文案变动的未来闹钟
     for (final entry in prevMap.entries) {
       final key = entry.key;
       final prevInfo = entry.value;
       final prevTriggerMs = (prevInfo['triggerMs'] as num?)?.toInt() ?? 0;
       if (prevTriggerMs <= nowMs) {
-        // 已到点触发的通知自然淘汰，严禁 cancel(oldId) 撤回状态栏通知
         continue;
       }
       final nextEvt = desiredMap[key];
@@ -186,13 +235,20 @@ class NotificationService {
         final oldId = (prevInfo['id'] as num?)?.toInt();
         if (oldId != null) {
           try {
-            await _plugin.cancel(oldId);
+            if (Platform.isAndroid) {
+              await _nativeReminderChannel.invokeMethod<void>(
+                'cancelAlarm',
+                {'id': oldId},
+              );
+            } else {
+              await _plugin.cancel(oldId);
+            }
           } catch (_) {}
         }
       }
     }
 
-    // 2. 仅注册新增、变动、精确度可升级或系统缺失的未来闹钟
+    // 2. 仅注册新增、变动、精确度变化或系统缺失的未来闹钟
     final nextSnapshot = <String, Map<String, dynamic>>{};
     final nowTz = tz.TZDateTime.now(tz.local);
 
@@ -202,7 +258,6 @@ class NotificationService {
       final triggerMs = evt.triggerAt.millisecondsSinceEpoch;
       final prevInfo = prevMap[evt.stableKey];
       final prevExact = prevInfo?['exact'] == true;
-      // 权限授予（false -> true）与权限撤销（true -> false，系统会清空未来精确闹钟）都必须触发重排
       final exactModeChanged = canExact != prevExact;
       final missingInSystem =
           systemPendingIds != null && !systemPendingIds.contains(id);
@@ -225,27 +280,30 @@ class NotificationService {
 
       var scheduled = false;
       var usedExact = false;
-      try {
-        await _plugin.zonedSchedule(
-          id,
-          evt.title,
-          evt.body,
-          tzTime,
-          const NotificationDetails(
-            android: AndroidNotificationDetails(
-              channelId,
-              channelName,
-              channelDescription: channelDescription,
-              importance: Importance.max,
-              priority: Priority.high,
-            ),
-          ),
-          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        );
-        scheduled = true;
-        usedExact = true;
-      } catch (e) {
-        debugPrint('[KedaDo] Exact schedule fallback for ${evt.stableKey}: $e');
+
+      if (Platform.isAndroid) {
+        try {
+          final res = await _nativeReminderChannel.invokeMethod<bool>(
+            'scheduleAlarm',
+            {
+              'id': id,
+              'stableKey': evt.stableKey,
+              'title': evt.title,
+              'body': evt.body,
+              'triggerMs': triggerMs,
+              'eventDate': evt.eventDate,
+              'sourceType': evt.sourceType,
+              'sourceId': evt.sourceId,
+              'itemTitle': evt.itemTitle,
+              'baseTime': evt.baseTime ?? '',
+            },
+          );
+          scheduled = true;
+          usedExact = res == true;
+        } catch (e) {
+          debugPrint('[KedaDo] Native schedule alarm failed for ${evt.stableKey}: $e');
+        }
+      } else {
         try {
           await _plugin.zonedSchedule(
             id,
@@ -257,15 +315,37 @@ class NotificationService {
                 channelId,
                 channelName,
                 channelDescription: channelDescription,
-                importance: Importance.high,
+                importance: Importance.max,
                 priority: Priority.high,
               ),
             ),
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
           );
           scheduled = true;
-          usedExact = false;
-        } catch (_) {}
+          usedExact = true;
+        } catch (e) {
+          debugPrint('[KedaDo] Exact schedule fallback for ${evt.stableKey}: $e');
+          try {
+            await _plugin.zonedSchedule(
+              id,
+              evt.title,
+              evt.body,
+              tzTime,
+              const NotificationDetails(
+                android: AndroidNotificationDetails(
+                  channelId,
+                  channelName,
+                  channelDescription: channelDescription,
+                  importance: Importance.high,
+                  priority: Priority.high,
+                ),
+              ),
+              androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            );
+            scheduled = true;
+            usedExact = false;
+          } catch (_) {}
+        }
       }
 
       if (scheduled) {

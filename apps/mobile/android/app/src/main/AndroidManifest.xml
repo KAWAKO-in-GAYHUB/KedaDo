@@ -41,6 +41,32 @@
             </intent-filter>
         </activity>
 
+        <!-- 通知栏提醒轻量快捷弹窗（点击每日清单/待办通知弹出，不拉起主 App） -->
+        <activity
+            android:name=".ReminderActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.kedado.kedado_mobile.reminder"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout"
+            android:theme="@style/KedaDoReminderDialogTheme" />
+
+        <!-- 刻答清单原生定时提醒触发与开机/时间变更恢复接收器 -->
+        <receiver
+            android:name=".ReminderAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.kedado.kedado_mobile.ACTION_FIRE_REMINDER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
         <!-- flutter_local_notifications 定时提醒与开机恢复接收器 -->
         <receiver
             android:exported="false"
@@ -55,6 +81,28 @@
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
             </intent-filter>
         </receiver>
+
+        <!-- 刻答清单 桌面「今日待办」小组件 -->
+        <receiver
+            android:name=".KedaDoTodayWidgetProvider"
+            android:label="刻答今日待办"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/kedado_today_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".KedaDoTodayWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
 
         <!-- 刻答清单 桌面月视图日历小组件 -->
         <receiver
