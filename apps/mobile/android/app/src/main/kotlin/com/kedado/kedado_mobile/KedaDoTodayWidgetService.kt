@@ -49,14 +49,6 @@ private class TodayRemoteViewsFactory(
         val night = palette.night
         val active = palette.active
 
-        // 行背景（跟随主题次级表面）
-        views.setInt(
-            R.id.today_item_root,
-            "setBackgroundResource",
-            KedaDoWidgetPalette.pillDrawableFor(palette),
-        )
-        KedaDoWidgetPalette.setThemedBgTint(views, R.id.today_item_root, day.pillBg, night.pillBg)
-
         // 勾选框视觉
         if (item.done) {
             views.setInt(R.id.today_item_check, "setBackgroundResource", R.drawable.widget_checkbox_checked)
