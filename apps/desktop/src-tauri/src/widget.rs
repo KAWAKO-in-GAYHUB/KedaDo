@@ -200,8 +200,16 @@ impl Rect {
     }
     fn edge_with_scale(self, screen: Rect, scale: f64) -> Option<Rect> {
         let factor = scale.clamp(1.0, 4.0);
-        let snap = (16.0 * factor).round() as i32;
-        let strip = (9.0 * factor).round() as i32;
+        let snap = if cfg!(target_os = "macos") {
+            (28.0 * factor).round() as i32
+        } else {
+            (16.0 * factor).round() as i32
+        };
+        let strip = if cfg!(target_os = "macos") {
+            (12.0 * factor).round() as i32
+        } else {
+            (9.0 * factor).round() as i32
+        };
         if self.x - screen.x <= snap {
             return Some(Rect {
                 x: screen.x,
@@ -224,6 +232,33 @@ impl Rect {
             });
         }
         None
+    }
+    fn snap_to_edge(self, screen: Rect, scale: f64) -> Rect {
+        let factor = scale.clamp(1.0, 4.0);
+        let snap = if cfg!(target_os = "macos") {
+            (28.0 * factor).round() as i32
+        } else {
+            (16.0 * factor).round() as i32
+        };
+        if self.x - screen.x <= snap {
+            return Rect {
+                x: screen.x,
+                ..self
+            };
+        }
+        if screen.x + screen.w - self.x - self.w <= snap {
+            return Rect {
+                x: screen.x + screen.w - self.w,
+                ..self
+            };
+        }
+        if self.y - screen.y <= snap {
+            return Rect {
+                y: screen.y,
+                ..self
+            };
+        }
+        self
     }
 }
 fn fit(r: Rect, screens: &[Rect], home: Rect) -> Rect {
@@ -277,6 +312,23 @@ fn bounds(w: &WebviewWindow) -> Result<Rect> {
         h: s.height as i32,
     })
 }
+#[cfg(target_os = "macos")]
+fn cursor_position(_app: &AppHandle, primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
+    // Work around tao 0.38's macOS Retina cursor_position bug where physical
+    // display height is mixed with logical NSEvent::mouseLocation() Y.
+    let scale = primary.scale_factor();
+    let logical_h = primary.size().height as f64 / scale;
+    let pt = objc2_app_kit::NSEvent::mouseLocation();
+    Ok(PhysicalPosition::new(
+        pt.x * scale,
+        (logical_h - pt.y) * scale,
+    ))
+}
+#[cfg(not(target_os = "macos"))]
+fn cursor_position(app: &AppHandle, _primary: &tauri::Monitor) -> Result<PhysicalPosition<f64>> {
+    Ok(app.cursor_position()?)
+}
+
 #[cfg(target_os = "macos")]
 fn configure_macos_window(w: &WebviewWindow, mode: &str) {
     let floating = mode != "desktop";
@@ -396,7 +448,32 @@ impl Tracker {
         if self.changed.elapsed() < Duration::from_millis(550) {
             return Ok(());
         }
-        let safe = fit(r, &screens, home);
+        let mut safe = fit(r, &screens, home);
+        let active_screen = screen_scales
+            .iter()
+            .copied()
+            .find(|(s, _)| s.contains(safe))
+            .or_else(|| {
+                screen_scales
+                    .iter()
+                    .copied()
+                    .max_by_key(|(s, _)| {
+                        let ox = ((i64::from(safe.x) + i64::from(safe.w))
+                            .min(i64::from(s.x) + i64::from(s.w))
+                            - i64::from(safe.x).max(i64::from(s.x)))
+                        .max(0);
+                        let oy = ((i64::from(safe.y) + i64::from(safe.h))
+                            .min(i64::from(s.y) + i64::from(s.h))
+                            - i64::from(safe.y).max(i64::from(s.y)))
+                        .max(0);
+                        ox * oy
+                    })
+            });
+        if opts.mode == "edge_dock" {
+            if let Some((s, scale)) = active_screen {
+                safe = safe.snap_to_edge(s, scale);
+            }
+        }
         if safe != r {
             place(&w, safe)?;
             self.hidden = false;
@@ -412,11 +489,8 @@ impl Tracker {
             self.saved = Some(safe);
         }
         if opts.mode == "edge_dock" {
-            let edge = screen_scales
-                .iter()
-                .find(|(s, _)| s.contains(safe))
-                .and_then(|(s, scale)| safe.edge_with_scale(*s, *scale));
-            let cursor = app.cursor_position()?;
+            let edge = active_screen.and_then(|(s, scale)| safe.edge_with_scale(s, scale));
+            let cursor = cursor_position(app, &primary)?;
             if self.hidden {
                 if edge.is_none_or(|strip| strip.hover(cursor)) {
                     w.show()?;
@@ -509,6 +583,9 @@ mod tests {
         assert!(Rect { x: 1560, ..r }.edge(primary).is_some());
         assert!(Rect { x: 100, y: 0, ..r }.edge(primary).is_some());
         assert!(home.edge(primary).is_none());
+        let snapped = Rect { x: 10, y: 100, w: 360, h: 460 }.snap_to_edge(primary, 1.0);
+        assert_eq!(snapped.x, 0);
+        assert!(snapped.edge_with_scale(primary, 1.0).is_some());
     }
 
     #[test]

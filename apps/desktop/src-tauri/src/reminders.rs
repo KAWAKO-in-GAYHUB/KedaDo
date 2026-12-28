@@ -141,6 +141,90 @@ fn body(items: &[String]) -> String {
     }
     text
 }
+#[cfg(target_os = "macos")]
+mod macos_notify {
+    use anyhow::Result;
+    use block2::RcBlock;
+    use objc2::{
+        define_class, msg_send,
+        rc::Retained,
+        runtime::{Bool, NSObject, ProtocolObject},
+        ClassType,
+    };
+    use objc2_foundation::{NSError, NSObjectProtocol, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Once;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "KedaDoNotificationDelegate"]
+        struct NotificationDelegate;
+
+        unsafe impl NSObjectProtocol for NotificationDelegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                completion_handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                let options = UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound;
+                completion_handler.call((options,));
+            }
+        }
+    );
+
+    static INIT: Once = Once::new();
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    pub fn ensure_registered() {
+        INIT.call_once(|| {
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let delegate: Retained<NotificationDelegate> =
+                unsafe { msg_send![NotificationDelegate::class(), new] };
+            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // Keep process-lifetime delegate alive for UNUserNotificationCenter's weak delegate ref.
+            std::mem::forget(delegate);
+            let options = UNAuthorizationOptions::Alert
+                | UNAuthorizationOptions::Sound
+                | UNAuthorizationOptions::Badge;
+            let block = RcBlock::new(|_granted: Bool, _err: *mut NSError| {});
+            center.requestAuthorizationWithOptions_completionHandler(options, &block);
+        });
+    }
+
+    pub fn show(title: &str, body: &str) -> Result<()> {
+        ensure_registered();
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        let sound = UNNotificationSound::defaultSound();
+        content.setSound(Some(&sound));
+        let id = format!(
+            "kedado-{}-{}",
+            crate::db::now(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&id),
+            &content,
+            None,
+        );
+        center.addNotificationRequest_withCompletionHandler(&request, None);
+        Ok(())
+    }
+}
+
 pub fn notify(app: &AppHandle, items: &[Item]) -> Result<()> {
     let title = if items.len() == 1 {
         "刻答清单".into()
@@ -152,6 +236,11 @@ pub fn notify(app: &AppHandle, items: &[Item]) -> Result<()> {
     match crate::toast::show(app, &title, &body, items) {
         Ok(()) => return Ok(()),
         Err(e) => eprintln!("WinRT 交互通知发送失败，降级为普通通知: {e}"),
+    }
+    #[cfg(target_os = "macos")]
+    match macos_notify::show(&title, &body) {
+        Ok(()) => return Ok(()),
+        Err(e) => eprintln!("macOS 原生通知发送失败，降级为普通通知: {e}"),
     }
     plain_notification(app, &title, &body)
 }
@@ -197,6 +286,8 @@ fn tick(app: &AppHandle, last: &mut String) -> Result<()> {
     scan(&store, at, |items| notify(app, items))
 }
 pub fn start(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos_notify::ensure_registered();
     std::thread::spawn(move || {
         let mut last = String::new();
         loop {
