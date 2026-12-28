@@ -419,7 +419,8 @@ mod tests {
     #[test]
     fn atomic_merge_backup_and_conflict() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("client.json");
+        let root = fs::canonicalize(dir.path())?;
+        let path = root.join("client.json");
         let raw = br#"{"custom":[1,2],"mcpServers":{"other":{"x":42},"kedado":{"url":"old"}}}"#;
         fs::write(&path, raw)?;
         let doc = merged(parse(Some(raw))?, json!({"url":"new"}))?;
@@ -507,8 +508,9 @@ mod client_tests {
     #[test]
     fn codex_preserves_comments_tables_and_backup() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = client_path("Codex", dir.path(), dir.path())?;
-        assert_eq!(path, dir.path().join(".codex/config.toml"));
+        let root = fs::canonicalize(dir.path())?;
+        let path = client_path("Codex", &root, &root)?;
+        assert_eq!(path, root.join(".codex/config.toml"));
         fs::create_dir_all(path.parent().unwrap())?;
         let raw = br#"# PRIVATE user comment
 model = 'keep' # keep this
@@ -592,6 +594,7 @@ trust_level = "trusted"
     #[test]
     fn json_client_paths_merge_masks_and_backups() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
         for (name, relative, key) in [
             (
                 "Antigravity",
@@ -600,8 +603,8 @@ trust_level = "trusted"
             ),
             ("Claude Code", ".claude.json", "url"),
         ] {
-            let path = client_path(name, dir.path(), dir.path())?;
-            assert_eq!(path, dir.path().join(relative));
+            let path = client_path(name, &root, &root)?;
+            assert_eq!(path, root.join(relative));
             fs::create_dir_all(path.parent().unwrap())?;
             let raw=br#"{"projects":{"PRIVATE":true},"mcpServers":{"other":{"key":"PRIVATE"},"kedado":{"headers":{"Authorization":"PRIVATE"},"url":"PRIVATE"}}}"#;
             fs::write(&path, raw)?;
