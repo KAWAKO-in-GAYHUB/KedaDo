@@ -126,7 +126,7 @@ export function validatePushEndpoint(
   }
 }
 
-async function assertResolvedPublicAddresses(hostname: string): Promise<void> {
+export async function assertResolvedPublicAddresses(hostname: string): Promise<void> {
   if (net.isIP(hostname)) {
     if (isPrivateOrLoopbackHost(hostname)) {
       throw new Error('Push endpoint resolved to private or loopback address');
@@ -382,6 +382,19 @@ export class NodeWebPushService implements WebPushServiceLike {
         error: message.slice(0, 300),
       };
     }
+  }
+
+  async deliverToSubscriptionId(
+    subscriptionId: string,
+    payload: { title: string; body: string; tag: string; url: string },
+  ): Promise<PushTestDeliveryResult | null> {
+    const vapidDetails = await this.ensureVapidKeys();
+    const row = await this.db.get<PushSubscriptionRow>(
+      `SELECT * FROM push_subscriptions WHERE id = ? AND enabled = 1`,
+      [subscriptionId],
+    );
+    if (!row) return null;
+    return this.deliverToRow(row, payload, vapidDetails);
   }
 
   async sendTestNotification(options: {

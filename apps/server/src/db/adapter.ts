@@ -139,6 +139,27 @@ export const INIT_SCHEMA_STATEMENTS: string[] = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_push_subscriptions_session_id ON push_subscriptions(session_id)`,
+  `CREATE TABLE IF NOT EXISTS push_deliveries (
+    event_key TEXT NOT NULL,
+    channel_key TEXT NOT NULL,
+    trigger_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    error_msg TEXT,
+    PRIMARY KEY (event_key, channel_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_push_deliveries_sent_at ON push_deliveries(sent_at)`,
+  `CREATE TABLE IF NOT EXISTS notification_channels (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL,
+    last_success_at INTEGER,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 const SYNC_TABLES = ['daily_tasks', 'daily_task_logs', 'todos', 'special_days'] as const;

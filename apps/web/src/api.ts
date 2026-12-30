@@ -1,3 +1,17 @@
+import type {
+  CalendarMonthSnapshot,
+  CreateDailyTaskInput,
+  CreateSpecialDayInput,
+  CreateTodoInput,
+  DailyTaskPresentation,
+  ScheduledReminderEvent,
+  SpecialDayEvaluation,
+  TodoItem,
+  UpdateDailyTaskInput,
+  UpdateSpecialDayInput,
+  UpdateTodoInput,
+} from '@kedado/shared';
+
 export interface WebSessionInfo {
   id: string;
   deviceName: string;
@@ -43,20 +57,44 @@ export interface PushTestResponse {
   results?: PushTestDeliveryResult[];
 }
 
-export interface TodayDashboardBrief {
+export interface NotificationChannelSummary {
+  id: string;
+  type: 'bark' | 'webhook';
+  name: string;
+  enabled: boolean;
+  endpointHost: string;
+  format?: 'generic' | 'feishu' | 'wecom';
+  group?: string;
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TodayDashboardData {
   today: string;
   dailyTasks: {
-    overdue: unknown[];
-    dueToday: unknown[];
-    completedToday: unknown[];
+    overdue: DailyTaskPresentation[];
+    dueToday: DailyTaskPresentation[];
+    completedToday: DailyTaskPresentation[];
   };
   todos: {
-    overdue: unknown[];
-    dueToday: unknown[];
-    upcoming7Days: unknown[];
-    inbox: unknown[];
+    overdue: TodoItem[];
+    dueToday: TodoItem[];
+    upcoming7Days: TodoItem[];
+    inbox: TodoItem[];
   };
-  upcomingSpecialDays: unknown[];
+  upcomingSpecialDays: SpecialDayEvaluation[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
 }
 
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -80,18 +118,19 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
       }
     } catch {
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new ApiError(`HTTP ${res.status}`, res.status);
       }
-      throw new Error(`服务器返回了非 JSON 响应 (HTTP ${res.status})`);
+      throw new ApiError(`服务器返回了非 JSON 响应 (HTTP ${res.status})`, res.status);
     }
   }
   if (!res.ok) {
     const errMsg = typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
-    throw new Error(errMsg);
+    throw new ApiError(errMsg, res.status);
   }
   return data as T;
 }
 
+// ==================== Auth ====================
 export function getSessionStatus(): Promise<SessionStatusResponse> {
   return requestJson<SessionStatusResponse>('/api/web/auth/session');
 }
@@ -118,10 +157,111 @@ export function revokeSession(id: string): Promise<{ revoked: boolean }> {
   return requestJson(`/api/web/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export function getTodayDashboard(): Promise<TodayDashboardBrief> {
+// ==================== Dashboard / Calendar / Reminders ====================
+export function getTodayDashboard(): Promise<TodayDashboardData> {
   return requestJson('/api/v1/dashboard/today');
 }
 
+export function getMonthCalendar(year: number, month: number): Promise<CalendarMonthSnapshot> {
+  return requestJson(`/api/v1/calendar/month?year=${year}&month=${month}`);
+}
+
+export function getUpcomingReminders(
+  horizonDays = 1,
+): Promise<{ count: number; events: ScheduledReminderEvent[] }> {
+  return requestJson(`/api/v1/reminders/upcoming?horizonDays=${horizonDays}`);
+}
+
+// ==================== Daily Tasks ====================
+export function listDailyTasks(): Promise<{ items: DailyTaskPresentation[] }> {
+  return requestJson('/api/v1/daily-tasks');
+}
+
+export function createDailyTask(input: CreateDailyTaskInput): Promise<DailyTaskPresentation> {
+  return requestJson('/api/v1/daily-tasks', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateDailyTask(
+  id: string,
+  input: UpdateDailyTaskInput,
+): Promise<DailyTaskPresentation> {
+  return requestJson(`/api/v1/daily-tasks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteDailyTask(id: string): Promise<{ deleted: boolean }> {
+  return requestJson(`/api/v1/daily-tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function completeDailyTask(id: string): Promise<unknown> {
+  return requestJson(`/api/v1/daily-tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' });
+}
+
+export function uncompleteDailyTask(id: string): Promise<unknown> {
+  return requestJson(`/api/v1/daily-tasks/${encodeURIComponent(id)}/uncomplete`, { method: 'POST' });
+}
+
+// ==================== Todos ====================
+export function listTodos(
+  status: 'pending' | 'completed' | 'all' = 'all',
+): Promise<{ items: TodoItem[] }> {
+  return requestJson(`/api/v1/todos?status=${status}`);
+}
+
+export function createTodo(input: CreateTodoInput): Promise<TodoItem> {
+  return requestJson('/api/v1/todos', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateTodo(id: string, input: UpdateTodoInput): Promise<TodoItem> {
+  return requestJson(`/api/v1/todos/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function toggleTodo(id: string): Promise<TodoItem> {
+  return requestJson(`/api/v1/todos/${encodeURIComponent(id)}/toggle`, { method: 'POST' });
+}
+
+export function deleteTodo(id: string): Promise<{ deleted: boolean }> {
+  return requestJson(`/api/v1/todos/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// ==================== Special Days ====================
+export function listSpecialDays(): Promise<{ items: SpecialDayEvaluation[] }> {
+  return requestJson('/api/v1/special-days?type=all');
+}
+
+export function createSpecialDay(input: CreateSpecialDayInput): Promise<SpecialDayEvaluation> {
+  return requestJson('/api/v1/special-days', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateSpecialDay(
+  id: string,
+  input: UpdateSpecialDayInput,
+): Promise<SpecialDayEvaluation> {
+  return requestJson(`/api/v1/special-days/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteSpecialDay(id: string): Promise<{ deleted: boolean }> {
+  return requestJson(`/api/v1/special-days/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// ==================== Web Push ====================
 export function getVapidPublicKey(): Promise<{ enabled: boolean; publicKey: string | null }> {
   return requestJson('/api/web/push/public-key');
 }
@@ -145,9 +285,7 @@ export function listPushSubscriptions(): Promise<{
 }
 
 export function deletePushSubscription(id: string): Promise<{ deleted: boolean }> {
-  return requestJson(`/api/web/push/subscriptions/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  return requestJson(`/api/web/push/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function sendPushTest(options: {
@@ -158,6 +296,57 @@ export function sendPushTest(options: {
     method: 'POST',
     body: JSON.stringify(options),
   });
+}
+
+// ==================== Channels (Bark / Webhook) ====================
+export function listChannels(): Promise<{
+  enabled: boolean;
+  channels: NotificationChannelSummary[];
+}> {
+  return requestJson('/api/web/channels');
+}
+
+export function createChannel(input: {
+  type: 'bark' | 'webhook';
+  name: string;
+  url: string;
+  group?: string;
+  sound?: string;
+  format?: 'generic' | 'feishu' | 'wecom';
+}): Promise<NotificationChannelSummary> {
+  return requestJson('/api/web/channels', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateChannel(
+  id: string,
+  input: { enabled?: boolean; name?: string },
+): Promise<NotificationChannelSummary> {
+  return requestJson(`/api/web/channels/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteChannel(id: string): Promise<{ deleted: boolean }> {
+  return requestJson(`/api/web/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function testChannel(
+  id: string,
+): Promise<{ channelId: string; type: string; ok: boolean; statusCode?: number; error?: string }> {
+  return requestJson(`/api/web/channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+// ==================== ICS Calendar Feed ====================
+export function getIcsConfig(): Promise<{ enabled: boolean; feedPath: string | null }> {
+  return requestJson('/api/web/ics/config');
+}
+
+export function rotateIcsToken(): Promise<{ enabled: boolean; feedPath: string | null }> {
+  return requestJson('/api/web/ics/rotate', { method: 'POST' });
 }
 
 export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {

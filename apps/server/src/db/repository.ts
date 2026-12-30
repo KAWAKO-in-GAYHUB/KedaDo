@@ -1357,6 +1357,8 @@ export class KedaDoRepository {
     today?: string;
     horizonDays?: number;
     nowMs?: number;
+    windowStartMs?: number;
+    windowEndMs?: number;
   }): Promise<ScheduledReminderEvent[]> {
     const nowMs = options?.nowMs ?? Date.now();
     const horizonDays = options?.horizonDays ?? 30;
@@ -1374,8 +1376,8 @@ export class KedaDoRepository {
       todos: todoRows.map(mapTodo),
       specialDays: specialRows.map(mapSpecialDay),
       today,
-      windowStartMs: nowMs,
-      windowEndMs: nowMs + horizonDays * 86_400_000,
+      windowStartMs: options?.windowStartMs ?? nowMs,
+      windowEndMs: options?.windowEndMs ?? nowMs + horizonDays * 86_400_000,
       tzOffsetMinutes: this.config.defaultTzOffsetMinutes,
       horizonDays,
       holidayOverrides,

@@ -1,21 +1,38 @@
-import { useCallback, useEffect, useState } from 'react';
+import type {
+  DailyTaskPresentation,
+  ScheduledReminderEvent,
+  SpecialDayEvaluation,
+  TodoItem,
+} from '@kedado/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  deletePushSubscription,
+  ApiError,
+  completeDailyTask,
   getSessionStatus,
   getTodayDashboard,
-  getVapidPublicKey,
-  listPushSubscriptions,
-  listSessions,
+  getUpcomingReminders,
+  listDailyTasks,
+  listSpecialDays,
+  listTodos,
   loginWithApiKey,
   logoutSession,
-  revokeSession,
-  savePushSubscription,
-  sendPushTest,
-  urlBase64ToUint8Array,
-  type PushSubscriptionSummary,
-  type TodayDashboardBrief,
+  toggleTodo,
+  uncompleteDailyTask,
+  type TodayDashboardData,
   type WebSessionInfo,
 } from './api';
+import { CalendarView } from './components/CalendarView';
+import { EditorSheet, type EditorTarget } from './components/EditorSheet';
+import { SettingsView } from './components/SettingsView';
+import {
+  applyTheme,
+  loadStoredMode,
+  loadStoredSkin,
+  type Skin,
+  type ThemeMode,
+} from './theme';
+
+type TabKey = 'today' | 'daily' | 'todos' | 'special' | 'calendar' | 'settings';
 
 function guessDeviceName(): string {
   const ua = navigator.userAgent;
@@ -31,10 +48,7 @@ function guessDeviceName(): string {
 
 function isStandaloneMode(): boolean {
   const nav = navigator as Navigator & { standalone?: boolean };
-  return (
-    nav.standalone === true ||
-    window.matchMedia('(display-mode: standalone)').matches
-  );
+  return nav.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 }
 
 function isAppleTouchDevice(): boolean {
@@ -45,97 +59,185 @@ function isAppleTouchDevice(): boolean {
   );
 }
 
-function formatTime(ts: number | null | undefined): string {
-  if (!ts) return '—';
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+function repeatLabel(item: DailyTaskPresentation['task']): string {
+  if (item.repeatType === 'workday') return '工作日';
+  if (item.repeatType === 'weekly') return `每周(${item.repeatWeekdays.join(',')})`;
+  if (item.repeatType === 'monthly') return `每月${item.repeatMonthDay ?? 1}日`;
+  return '每天';
+}
+
+function priorityLabel(p: TodoItem['priority']): string | null {
+  if (p === 'high') return '高优';
+  if (p === 'medium') return '中优';
+  if (p === 'low') return '低优';
+  return null;
+}
+
+function parseInitialTab(): { tab: TabKey; focusId: string | null } {
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab');
+  const focusId = params.get('focus');
+  if (
+    rawTab === 'today' ||
+    rawTab === 'daily' ||
+    rawTab === 'todos' ||
+    rawTab === 'special' ||
+    rawTab === 'calendar' ||
+    rawTab === 'settings'
+  ) {
+    return { tab: rawTab, focusId };
+  }
+  return { tab: 'today', focusId };
 }
 
 export function App() {
+  const [skin, setSkin] = useState<Skin>(loadStoredSkin);
+  const [mode, setMode] = useState<ThemeMode>(loadStoredMode);
+
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [session, setSession] = useState<WebSessionInfo | null>(null);
-  const [pushEnabledOnServer, setPushEnabledOnServer] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
+  // Login form
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [deviceNameInput, setDeviceNameInput] = useState(guessDeviceName);
-  const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [dashboard, setDashboard] = useState<TodayDashboardBrief | null>(null);
-  const [sessions, setSessions] = useState<WebSessionInfo[]>([]);
-  const [subscriptions, setSubscriptions] = useState<PushSubscriptionSummary[]>([]);
+  // Navigation & Editor
+  const initialRoute = useRef(parseInitialTab());
+  const [tab, setTab] = useState<TabKey>(initialRoute.current.tab);
+  const [focusId, setFocusId] = useState<string | null>(initialRoute.current.focusId);
+  const [todoFilter, setTodoFilter] = useState<'pending' | 'completed' | 'all'>('pending');
+  const [editor, setEditor] = useState<EditorTarget | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const [swState, setSwState] = useState<string>('检查中...');
-  const [notificationPerm, setNotificationPerm] = useState<string>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
-  );
-  const [localSubEndpoint, setLocalSubEndpoint] = useState<string | null>(null);
-  const [logs, setLogs] = useState<string[]>([]);
+  // Domain Data
+  const [dashboard, setDashboard] = useState<TodayDashboardData | null>(null);
+  const [dailyItems, setDailyItems] = useState<DailyTaskPresentation[]>([]);
+  const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
+  const [specialItems, setSpecialItems] = useState<SpecialDayEvaluation[]>([]);
 
-  const appendLog = useCallback((line: string) => {
-    const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    setLogs((prev) => [`[${ts}] ${line}`, ...prev].slice(0, 30));
-  }, []);
+  // In-app Foreground Reminder Queue
+  const [inAppAlerts, setInAppAlerts] = useState<ScheduledReminderEvent[]>([]);
+  const firedAlertsRef = useRef<Set<string>>(new Set());
 
-  const refreshBrowserPushState = useCallback(async () => {
-    if (typeof Notification !== 'undefined') {
-      setNotificationPerm(Notification.permission);
-    } else {
-      setNotificationPerm('unsupported');
-    }
-
-    if (!('serviceWorker' in navigator)) {
-      setSwState('浏览器不支持 Service Worker');
+  const handleApiError = useCallback((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      setAuthenticated(false);
+      setSession(null);
+      setDashboard(null);
+      setDailyItems([]);
+      setTodoItems([]);
+      setSpecialItems([]);
+      setInAppAlerts([]);
+      setErrorMsg('当前设备会话已失效或被吊销，请重新登录');
       return;
     }
+    setErrorMsg(err instanceof Error ? err.message : String(err));
+  }, []);
 
-    try {
-      const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-      const active = reg.active ?? reg.waiting ?? reg.installing;
-      setSwState(active ? `已注册 (${active.state})` : '已注册');
-      if ('pushManager' in reg) {
-        const sub = await reg.pushManager.getSubscription();
-        setLocalSubEndpoint(sub ? sub.endpoint : null);
-      }
-    } catch (err) {
-      setSwState(`注册失败: ${err instanceof Error ? err.message : String(err)}`);
+  // Apply theme & listen to system theme change
+  useEffect(() => {
+    applyTheme(skin, mode);
+    localStorage.setItem('kedado_web_skin', skin);
+    localStorage.setItem('kedado_web_mode', mode);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyTheme(skin, mode);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [skin, mode]);
+
+  // Register Service Worker early
+  useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
     }
   }, []);
 
-  const loadAuthedData = useCallback(async () => {
-    const [dash, sessRes, subRes] = await Promise.all([
-      getTodayDashboard(),
-      listSessions(),
-      listPushSubscriptions(),
-    ]);
-    setDashboard(dash);
-    setSessions(sessRes.sessions);
-    setSubscriptions(subRes.subscriptions);
-    setPushEnabledOnServer(subRes.enabled);
-  }, []);
+  const loadAllData = useCallback(async () => {
+    try {
+      const [dash, dailyRes, todoRes, specialRes] = await Promise.all([
+        getTodayDashboard(),
+        listDailyTasks(),
+        listTodos('all'),
+        listSpecialDays(),
+      ]);
+      setDashboard(dash);
+      setDailyItems(dailyRes.items);
+      setTodoItems(todoRes.items);
+      setSpecialItems(specialRes.items);
+      setRefreshTick((n) => n + 1);
+    } catch (err) {
+      handleApiError(err);
+    }
+  }, [handleApiError]);
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      await refreshBrowserPushState();
       const status = await getSessionStatus();
       setAuthenticated(status.authenticated);
       setSession(status.session ?? null);
-      setPushEnabledOnServer(Boolean(status.pushEnabled));
       if (status.authenticated) {
-        await loadAuthedData();
+        await loadAllData();
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [loadAuthedData, refreshBrowserPushState]);
+  }, [loadAllData]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Foreground auto-refresh when returning from background (iPad/iPhone PWA)
+  useEffect(() => {
+    if (!authenticated) return;
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void loadAllData().catch(() => undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [authenticated, loadAllData]);
+
+  // In-app foreground reminder check every 60s (queues all simultaneous due events)
+  useEffect(() => {
+    if (!authenticated) return;
+    const checkReminders = async () => {
+      try {
+        const res = await getUpcomingReminders(1);
+        const now = Date.now();
+        const newlyDue: ScheduledReminderEvent[] = [];
+        for (const evt of res.events) {
+          const key = `${evt.sourceType}:${evt.sourceId}:${evt.eventDate}:${evt.triggerAtMs}`;
+          if (
+            evt.triggerAtMs <= now + 60_000 &&
+            evt.triggerAtMs >= now - 120_000 &&
+            !firedAlertsRef.current.has(key)
+          ) {
+            firedAlertsRef.current.add(key);
+            newlyDue.push(evt);
+          }
+        }
+        if (newlyDue.length > 0) {
+          setInAppAlerts((prev) => [...prev, ...newlyDue]);
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleApiError(err);
+        }
+      }
+    };
+    void checkReminders();
+    const timer = setInterval(() => void checkReminders(), 60_000);
+    return () => clearInterval(timer);
+  }, [authenticated, handleApiError]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,12 +245,14 @@ export function App() {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await loginWithApiKey(apiKeyInput.trim(), deviceNameInput.trim() || guessDeviceName());
+      const res = await loginWithApiKey(
+        apiKeyInput.trim(),
+        deviceNameInput.trim() || guessDeviceName(),
+      );
       setApiKeyInput('');
       setAuthenticated(true);
       setSession(res.session);
-      appendLog(`登录成功，已下发长期 HttpOnly Cookie 会话 (${res.session.deviceName})`);
-      await loadAuthedData();
+      await loadAllData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -169,8 +273,6 @@ export function App() {
       setAuthenticated(false);
       setSession(null);
       setDashboard(null);
-      setLocalSubEndpoint(null);
-      appendLog('已退出登录并注销当前设备会话');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -178,414 +280,561 @@ export function App() {
     }
   };
 
-  const handleSubscribePush = async () => {
-    setBusy(true);
+  const handleToggleDaily = async (item: DailyTaskPresentation, e: React.MouseEvent) => {
+    e.stopPropagation();
     setErrorMsg(null);
     try {
-      if (!window.isSecureContext) {
-        throw new Error('当前不是 HTTPS 安全上下文，无法启用 Web Push');
-      }
-      if (typeof Notification === 'undefined') {
-        throw new Error('当前环境不支持 Notification API（iPad / iPhone 需先「添加到主屏幕」并从桌面图标打开）');
-      }
-      if (!('serviceWorker' in navigator)) {
-        throw new Error('当前浏览器不支持 Service Worker');
-      }
-
-      const perm = await Notification.requestPermission();
-      setNotificationPerm(perm);
-      appendLog(`通知权限结果: ${perm}`);
-      if (perm !== 'granted') {
-        throw new Error(`通知权限未授予 (${perm})`);
-      }
-
-      const reg =
-        (await navigator.serviceWorker.getRegistration('/')) ??
-        (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
-      if (!('pushManager' in reg)) {
-        throw new Error('当前环境不支持 PushManager（请确认已从主屏幕图标打开）');
-      }
-
-      const keyRes = await getVapidPublicKey();
-      if (!keyRes.enabled || !keyRes.publicKey) {
-        throw new Error('服务端未启用 Web Push');
-      }
-
-      const expectedKey = urlBase64ToUint8Array(keyRes.publicKey);
-      let sub = await reg.pushManager.getSubscription();
-      if (sub) {
-        const existingKeyBuf = sub.options?.applicationServerKey;
-        const existingBytes = existingKeyBuf ? new Uint8Array(existingKeyBuf) : null;
-        const keyMatches =
-          existingBytes !== null &&
-          existingBytes.length === expectedKey.length &&
-          existingBytes.every((b, idx) => b === expectedKey[idx]);
-        if (!keyMatches) {
-          await sub.unsubscribe().catch(() => undefined);
-          sub = null;
-        }
-      }
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: expectedKey,
-        });
-      }
-
-      const json = sub.toJSON();
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-        throw new Error('浏览器返回的 PushSubscription 缺少加密密钥');
-      }
-
-      const saved = await savePushSubscription({
-        endpoint: json.endpoint,
-        keys: {
-          p256dh: json.keys.p256dh,
-          auth: json.keys.auth,
-        },
-        deviceName: session?.deviceName || guessDeviceName(),
-      });
-
-      setLocalSubEndpoint(sub.endpoint);
-      appendLog(`推送订阅已保存: ${saved.id} (${saved.endpointHost})`);
-      await loadAuthedData();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorMsg(msg);
-      appendLog(`开启推送失败: ${msg}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUnsubscribeLocal = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const reg = await navigator.serviceWorker.getRegistration();
-      const sub = await reg?.pushManager?.getSubscription();
-      if (sub) {
-        await sub.unsubscribe();
-      }
-      setLocalSubEndpoint(null);
-      const mine = subscriptions.filter((s) => s.sessionId === session?.id);
-      for (const item of mine) {
-        await deletePushSubscription(item.id);
-      }
-      appendLog('已取消本设备推送订阅');
-      await loadAuthedData();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendTest = async (delaySeconds: number) => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await sendPushTest({ delaySeconds });
-      if (res.scheduled) {
-        appendLog(
-          `已安排 ${res.delaySeconds} 秒后发送测试推送（目标设备 ${res.totalSubscriptions} 台）——现在可以立即锁屏或切到后台！`,
-        );
+      if (item.state === 'completed_today') {
+        await uncompleteDailyTask(item.task.id);
       } else {
-        const detail = (res.results ?? [])
-          .map(
-            (r) =>
-              `${r.endpointHost}: ${r.ok ? `已受理 (HTTP ${r.statusCode ?? 201})` : `失败 (${r.error ?? r.statusCode})`}`,
-          )
-          .join('; ');
-        appendLog(`测试推送结果 (${res.totalSubscriptions} 台): ${detail || '无订阅设备'}`);
-        await loadAuthedData();
+        await completeDailyTask(item.task.id);
       }
+      await loadAllData();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorMsg(msg);
-      appendLog(`测试推送请求失败: ${msg}`);
-    } finally {
-      setBusy(false);
+      handleApiError(err);
     }
   };
 
-  const standalone = isStandaloneMode();
-  const appleTouch = isAppleTouchDevice();
-  const secure = window.isSecureContext;
+  const handleToggleTodo = async (item: TodoItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setErrorMsg(null);
+    try {
+      await toggleTodo(item.id);
+      await loadAllData();
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
 
-  return (
-    <div className="page">
-      <div className="container">
-        <header className="header">
-          <div className="brand">
+  const today = dashboard?.today ?? new Date().toISOString().slice(0, 10);
+
+  const openQuickCreate = () => {
+    if (tab === 'daily') {
+      setEditor({ kind: 'daily', item: null, defaultDate: today });
+    } else if (tab === 'special') {
+      setEditor({ kind: 'special', item: null, defaultDate: today });
+    } else {
+      setEditor({ kind: 'todo', item: null, defaultDate: today });
+    }
+  };
+
+  // ==================== Unauthenticated View ====================
+  if (loading) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">正在加载刻答清单...</div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="auth-page">
+        <form className="auth-card" onSubmit={handleLogin}>
+          <div className="brand" style={{ padding: 0 }}>
             <img src="/icons/icon-192.png" alt="KedaDo" />
             <div>
               <h1>刻答清单 KedaDo</h1>
-              <p className="subtitle">Web / PWA · Phase 0 真机推送验证</p>
+              <small>跨平台每日清单 · 待办 · 纪念日</small>
             </div>
           </div>
-          {authenticated && (
-            <button type="button" onClick={handleLogout} disabled={busy}>
-              退出登录
-            </button>
+
+          {isAppleTouchDevice() && !isStandaloneMode() && (
+            <div className="banner warn">
+              <span>
+                提示：在 Safari 点「分享 → 添加到主屏幕」后从主屏幕打开，即可全屏运行并开启锁屏推送提醒。
+              </span>
+            </div>
           )}
+
+          {errorMsg && <div className="banner err">{errorMsg}</div>}
+
+          <div className="field">
+            <label htmlFor="apiKey">服务器 API Key</label>
+            <input
+              id="apiKey"
+              type="password"
+              autoComplete="current-password"
+              placeholder="输入 KEDADO_API_KEY"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              required
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="deviceName">设备名称</label>
+            <input
+              id="deviceName"
+              type="text"
+              value={deviceNameInput}
+              onChange={(e) => setDeviceNameInput(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? '登录中...' : '登录（长期免登）'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // ==================== Counts & Derived Lists ====================
+  const todayDailyPending =
+    (dashboard?.dailyTasks.overdue.length ?? 0) + (dashboard?.dailyTasks.dueToday.length ?? 0);
+  const pendingTodos = todoItems.filter((t) => t.status === 'pending');
+  const visibleTodos =
+    todoFilter === 'all'
+      ? todoItems
+      : todoItems.filter((t) => t.status === todoFilter);
+
+  const tabMeta: Record<TabKey, { title: string; subtitle: string }> = {
+    today: { title: '今日工作台', subtitle: `${today} · 每日 ${todayDailyPending} 待办 ${pendingTodos.length}` },
+    daily: { title: '每日清单', subtitle: `共 ${dailyItems.length} 项重复习惯` },
+    todos: { title: '普通待办', subtitle: `未完成 ${pendingTodos.length} / 全部 ${todoItems.length}` },
+    special: { title: '纪念日与生日', subtitle: `共 ${specialItems.length} 个重要日子` },
+    calendar: { title: '调休月历', subtitle: '公历 · 农历 · 法定节假日与日程' },
+    settings: { title: '设置与推送', subtitle: `当前设备：${session?.deviceName ?? 'Web'}` },
+  };
+
+  const renderDailyRow = (d: DailyTaskPresentation) => {
+    const done = d.state === 'completed_today';
+    const overdue = d.state === 'overdue';
+    return (
+      <div
+        key={d.task.id}
+        className={`task-row ${focusId === d.task.id ? 'focused' : ''}`}
+        onClick={() => {
+          setFocusId(null);
+          setEditor({ kind: 'daily', item: d.task, defaultDate: today });
+        }}
+      >
+        <button
+          type="button"
+          className={`check-btn ${done ? 'done' : ''}`}
+          aria-label={done ? '撤销完成' : '完成打卡'}
+          onClick={(e) => void handleToggleDaily(d, e)}
+        >
+          {done ? '✓' : ''}
+        </button>
+        <div className="task-body">
+          <div className={`task-title ${done ? 'done' : ''}`}>{d.task.title}</div>
+          <div className="task-meta">
+            <span>{repeatLabel(d.task)}</span>
+            {d.task.reminderTime && <span>⏰ {d.task.reminderTime}</span>}
+            {overdue && <span className="pill overdue">逾期 {d.overdueDays} 天</span>}
+            {done && <span className="pill ok">今日已完成</span>}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderTodoRow = (t: TodoItem) => {
+    const done = t.status === 'completed';
+    const pLabel = priorityLabel(t.priority);
+    return (
+      <div
+        key={t.id}
+        className={`task-row ${focusId === t.id ? 'focused' : ''}`}
+        onClick={() => {
+          setFocusId(null);
+          setEditor({ kind: 'todo', item: t, defaultDate: today });
+        }}
+      >
+        <button
+          type="button"
+          className={`check-btn ${done ? 'done' : ''}`}
+          aria-label={done ? '标记未完成' : '标记完成'}
+          onClick={(e) => void handleToggleTodo(t, e)}
+        >
+          {done ? '✓' : ''}
+        </button>
+        <div className="task-body">
+          <div className={`task-title ${done ? 'done' : ''}`}>{t.title}</div>
+          <div className="task-meta">
+            {t.dueDate && (
+              <span className={`pill ${!done && t.dueDate < today ? 'overdue' : 'todo'}`}>
+                {t.dueDate}
+                {!t.isAllDay && t.dueTime ? ` ${t.dueTime}` : ''}
+              </span>
+            )}
+            {pLabel && <span className="pill overdue">{pLabel}</span>}
+            {t.tags.map((tag) => (
+              <span className="pill" key={tag}>
+                #{tag}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderSpecialRow = (s: SpecialDayEvaluation) => (
+    <div
+      key={s.item.id}
+      className={`task-row ${focusId === s.item.id ? 'focused' : ''}`}
+      onClick={() => {
+        setFocusId(null);
+        setEditor({ kind: 'special', item: s.item, defaultDate: today });
+      }}
+    >
+      <div className="task-body">
+        <div className="task-title">{s.item.title}</div>
+        <div className="task-meta">
+          <span className={`pill ${s.item.type === 'birthday' ? 'birthday' : 'anniversary'}`}>
+            {s.item.type === 'birthday' ? '生日' : '纪念日'} ·{' '}
+            {s.item.calendarType === 'lunar' ? '农历' : '公历'} {s.item.originMonth}/{s.item.originDay}
+          </span>
+          {s.countdown && (
+            <span className="pill ok">
+              {s.countdown.daysRemaining === 0
+                ? '就在今天'
+                : `还有 ${s.countdown.daysRemaining} 天 (${s.countdown.nextOccurrenceDate})`}
+            </span>
+          )}
+          {s.cumulative && (
+            <span className="pill cumulative">
+              已累计 {s.cumulative.elapsedDays} 天
+              {s.cumulative.nextMilestone
+                ? ` · 距${s.cumulative.nextMilestone.milestoneDays}天还有${s.cumulative.nextMilestone.daysRemaining}天`
+                : ''}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="shell">
+      {/* Desktop Sidebar */}
+      <aside className="sidebar">
+        <div className="brand">
+          <img src="/icons/icon-192.png" alt="KedaDo" />
+          <div>
+            <h1>刻答清单</h1>
+            <small>KedaDo Web</small>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'today' ? 'active' : ''}`}
+          onClick={() => setTab('today')}
+        >
+          <span>今日工作台</span>
+          <span className="nav-count">{todayDailyPending}</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'daily' ? 'active' : ''}`}
+          onClick={() => setTab('daily')}
+        >
+          <span>每日清单</span>
+          <span className="nav-count">{dailyItems.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'todos' ? 'active' : ''}`}
+          onClick={() => setTab('todos')}
+        >
+          <span>普通待办</span>
+          <span className="nav-count">{pendingTodos.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'special' ? 'active' : ''}`}
+          onClick={() => setTab('special')}
+        >
+          <span>纪念日 / 生日</span>
+          <span className="nav-count">{specialItems.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'calendar' ? 'active' : ''}`}
+          onClick={() => setTab('calendar')}
+        >
+          <span>调休月历</span>
+        </button>
+
+        <div className="sidebar-footer">
+          <button type="button" className="primary" onClick={openQuickCreate}>
+            ＋ 新建条目
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
+            onClick={() => setTab('settings')}
+          >
+            <span>设置与推送</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="main-area">
+        <header className="topbar">
+          <div className="topbar-title">
+            <h2>{tabMeta[tab].title}</h2>
+            <span>{tabMeta[tab].subtitle}</span>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" className="sm" onClick={() => void loadAllData()}>
+              刷新
+            </button>
+            {tab !== 'settings' && (
+              <button type="button" className="primary sm" onClick={openQuickCreate}>
+                ＋ 新建
+              </button>
+            )}
+            <button
+              type="button"
+              className="sm"
+              onClick={() => setTab(tab === 'settings' ? 'today' : 'settings')}
+            >
+              {tab === 'settings' ? '返回' : '设置'}
+            </button>
+          </div>
         </header>
 
-        {errorMsg && <div className="banner err">{errorMsg}</div>}
+        <main className="content">
+          {errorMsg && <div className="banner err">{errorMsg}</div>}
 
-        {!secure && (
-          <div className="banner warn">
-            当前页面处于非 HTTPS 环境（{window.location.origin}）。iPad / iPhone 必须通过可信
-            HTTPS 域名访问才能启用主屏幕 PWA 与锁屏推送。
-          </div>
-        )}
-
-        {appleTouch && !standalone && (
-          <div className="banner warn">
-            <strong>请先添加到主屏幕：</strong>在 Safari 点击「分享」图标 → 选择「添加到主屏幕」→
-            从主屏幕的「刻答清单」图标重新打开，即可解锁全屏独立窗口与锁屏推送通知。
-          </div>
-        )}
-
-        {loading ? (
-          <div className="card">正在检查登录态与环境...</div>
-        ) : !authenticated ? (
-          <form className="card" onSubmit={handleLogin}>
-            <h2>登录到你的 KedaDo 服务器</h2>
-            <p className="subtitle">
-              只需输入一次 <code>KEDADO_API_KEY</code>，服务端校验后会下发长期有效的{' '}
-              <code>HttpOnly Cookie</code>（自动续期，无需反复登录，浏览器不保存主密钥）。
-            </p>
-            <div className="field">
-              <label htmlFor="apiKey">服务器 API Key</label>
-              <input
-                id="apiKey"
-                type="password"
-                autoComplete="current-password"
-                placeholder="输入 KEDADO_API_KEY"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="deviceName">设备名称（方便日后管理）</label>
-              <input
-                id="deviceName"
-                type="text"
-                value={deviceNameInput}
-                onChange={(e) => setDeviceNameInput(e.target.value)}
-              />
-            </div>
-            <div className="btn-row">
-              <button type="submit" className="primary" disabled={busy}>
-                {busy ? '登录中...' : '登录'}
+          {inAppAlerts.length > 0 && (
+            <div className="banner info">
+              <span>
+                🔔 <strong>提醒到点：</strong>
+                {inAppAlerts[0].title}（{inAppAlerts[0].eventDate}）
+                {inAppAlerts.length > 1 ? ` · 另有 ${inAppAlerts.length - 1} 条` : ''}
+              </span>
+              <button
+                type="button"
+                className="sm"
+                onClick={() => setInAppAlerts((prev) => prev.slice(1))}
+              >
+                知道了
               </button>
             </div>
-          </form>
-        ) : (
-          <>
-            <section className="card">
-              <h2>1. 连接与在线数据核对</h2>
-              <div className="kv-list">
-                <div className="kv">
-                  <span className="label">当前设备会话</span>
-                  <span>
-                    {session?.deviceName}{' '}
-                    <span className="badge ok">长期免登已生效</span>
-                  </span>
-                </div>
-                <div className="kv">
-                  <span className="label">今日业务日期</span>
-                  <span>{dashboard?.today ?? '—'}</span>
-                </div>
-                <div className="kv">
-                  <span className="label">今日数据实时拉取</span>
-                  <span>
-                    每日{' '}
-                    {(dashboard?.dailyTasks?.overdue?.length ?? 0) +
-                      (dashboard?.dailyTasks?.dueToday?.length ?? 0) +
-                      (dashboard?.dailyTasks?.completedToday?.length ?? 0)}{' '}
-                    · 待办{' '}
-                    {(dashboard?.todos?.overdue?.length ?? 0) +
-                      (dashboard?.todos?.dueToday?.length ?? 0) +
-                      (dashboard?.todos?.upcoming7Days?.length ?? 0) +
-                      (dashboard?.todos?.inbox?.length ?? 0)}{' '}
-                    · 纪念日 {dashboard?.upcomingSpecialDays?.length ?? 0}
-                  </span>
-                </div>
-              </div>
-            </section>
+          )}
 
-            <section className="card">
-              <h2>2. PWA 与推送环境诊断</h2>
-              <div className="kv-list">
-                <div className="kv">
-                  <span className="label">HTTPS 安全上下文</span>
-                  <span className={`badge ${secure ? 'ok' : 'err'}`}>
-                    {secure ? '正常' : '否'}
-                  </span>
-                </div>
-                <div className="kv">
-                  <span className="label">主屏幕独立运行 (Standalone)</span>
-                  <span className={`badge ${standalone ? 'ok' : 'warn'}`}>
-                    {standalone ? '已从主屏幕启动' : '普通浏览器标签页'}
-                  </span>
-                </div>
-                <div className="kv">
-                  <span className="label">Service Worker</span>
-                  <span>{swState}</span>
-                </div>
-                <div className="kv">
-                  <span className="label">通知权限</span>
-                  <span
-                    className={`badge ${
-                      notificationPerm === 'granted'
-                        ? 'ok'
-                        : notificationPerm === 'denied'
-                          ? 'err'
-                          : 'warn'
-                    }`}
-                  >
-                    {notificationPerm}
-                  </span>
-                </div>
-                <div className="kv">
-                  <span className="label">本机 Push 订阅</span>
-                  <span className={`badge ${localSubEndpoint ? 'ok' : 'warn'}`}>
-                    {localSubEndpoint ? '已订阅' : '未订阅'}
-                  </span>
-                </div>
-                <div className="kv">
-                  <span className="label">服务端 Web Push</span>
-                  <span className={`badge ${pushEnabledOnServer ? 'ok' : 'err'}`}>
-                    {pushEnabledOnServer ? '已就绪' : '未启用'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={handleSubscribePush}
-                  disabled={busy || !pushEnabledOnServer}
-                >
-                  {localSubEndpoint ? '刷新本设备推送订阅' : '开启本设备推送通知'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSendTest(0)}
-                  disabled={busy || subscriptions.length === 0}
-                >
-                  立即发送测试通知
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSendTest(10)}
-                  disabled={busy || subscriptions.length === 0}
-                >
-                  10 秒后发送（点完立刻锁屏）
-                </button>
-                {localSubEndpoint && (
+          {tab === 'today' && dashboard && (
+            <>
+              <section className="card">
+                <div className="card-header">
+                  <h3>每日清单</h3>
                   <button
                     type="button"
-                    className="danger"
-                    onClick={handleUnsubscribeLocal}
-                    disabled={busy}
+                    className="sm"
+                    onClick={() => setEditor({ kind: 'daily', item: null, defaultDate: today })}
                   >
-                    取消本设备推送
+                    ＋ 每日任务
                   </button>
-                )}
-              </div>
-            </section>
-
-            <section className="card">
-              <h2>3. 已注册推送设备 ({subscriptions.length})</h2>
-              {subscriptions.length === 0 ? (
-                <p className="subtitle">暂无推送订阅设备，请先点击上方「开启本设备推送通知」。</p>
-              ) : (
-                subscriptions.map((sub) => (
-                  <div className="list-item" key={sub.id}>
-                    <div>
-                      <strong>{sub.deviceName}</strong> · {sub.endpointHost}
-                      <small>
-                        最近成功：{formatTime(sub.lastSuccessAt)}
-                        {sub.lastError ? ` · 错误：${sub.lastError}` : ''}
-                      </small>
-                    </div>
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        setErrorMsg(null);
-                        try {
-                          await deletePushSubscription(sub.id);
-                          await loadAuthedData();
-                          appendLog(`已删除订阅 ${sub.id}`);
-                        } catch (err) {
-                          const msg = err instanceof Error ? err.message : String(err);
-                          setErrorMsg(msg);
-                          appendLog(`删除订阅失败: ${msg}`);
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      删除
-                    </button>
+                </div>
+                {dashboard.dailyTasks.overdue.length === 0 &&
+                dashboard.dailyTasks.dueToday.length === 0 &&
+                dashboard.dailyTasks.completedToday.length === 0 ? (
+                  <p className="muted">今日暂无每日任务。</p>
+                ) : (
+                  <div className="task-list">
+                    {dashboard.dailyTasks.overdue.map(renderDailyRow)}
+                    {dashboard.dailyTasks.dueToday.map(renderDailyRow)}
+                    {dashboard.dailyTasks.completedToday.map(renderDailyRow)}
                   </div>
-                ))
+                )}
+              </section>
+
+              <section className="card">
+                <div className="card-header">
+                  <h3>待办事项</h3>
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={() => setEditor({ kind: 'todo', item: null, defaultDate: today })}
+                  >
+                    ＋ 待办
+                  </button>
+                </div>
+                {dashboard.todos.overdue.length === 0 &&
+                dashboard.todos.dueToday.length === 0 &&
+                dashboard.todos.upcoming7Days.length === 0 &&
+                dashboard.todos.inbox.length === 0 ? (
+                  <p className="muted">暂无待办事项。</p>
+                ) : (
+                  <div className="task-list">
+                    {dashboard.todos.overdue.map(renderTodoRow)}
+                    {dashboard.todos.dueToday.map(renderTodoRow)}
+                    {dashboard.todos.upcoming7Days.map(renderTodoRow)}
+                    {dashboard.todos.inbox.map(renderTodoRow)}
+                  </div>
+                )}
+              </section>
+
+              <section className="card">
+                <div className="card-header">
+                  <h3>即将到来的纪念日与生日</h3>
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={() => setEditor({ kind: 'special', item: null, defaultDate: today })}
+                  >
+                    ＋ 纪念日
+                  </button>
+                </div>
+                {dashboard.upcomingSpecialDays.length === 0 ? (
+                  <p className="muted">近期暂无纪念日或生日。</p>
+                ) : (
+                  <div className="task-list">
+                    {dashboard.upcomingSpecialDays.map(renderSpecialRow)}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {tab === 'daily' && (
+            <section className="card">
+              <div className="card-header">
+                <h3>全部每日任务 ({dailyItems.length})</h3>
+                <button
+                  type="button"
+                  className="primary sm"
+                  onClick={() => setEditor({ kind: 'daily', item: null, defaultDate: today })}
+                >
+                  ＋ 新建每日任务
+                </button>
+              </div>
+              {dailyItems.length === 0 ? (
+                <p className="muted">还没有每日任务，点右上角新建一条吧。</p>
+              ) : (
+                <div className="task-list">{dailyItems.map(renderDailyRow)}</div>
               )}
             </section>
+          )}
 
+          {tab === 'todos' && (
             <section className="card">
-              <h2>4. 已登录设备会话 ({sessions.length})</h2>
-              {sessions.map((s) => (
-                <div className="list-item" key={s.id}>
-                  <div>
-                    <strong>{s.deviceName}</strong> {s.isCurrent ? '（当前设备）' : ''}
-                    <small>最近活跃：{formatTime(s.lastSeenAt)}</small>
-                  </div>
-                  {!s.isCurrent && (
+              <div className="card-header">
+                <div className="chip-group">
+                  {(
+                    [
+                      ['pending', '未完成'],
+                      ['completed', '已完成'],
+                      ['all', '全部'],
+                    ] as const
+                  ).map(([k, label]) => (
                     <button
+                      key={k}
                       type="button"
-                      className="danger"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        setErrorMsg(null);
-                        try {
-                          await revokeSession(s.id);
-                          await loadAuthedData();
-                          appendLog(`已吊销设备会话 ${s.deviceName}`);
-                        } catch (err) {
-                          const msg = err instanceof Error ? err.message : String(err);
-                          setErrorMsg(msg);
-                          appendLog(`吊销设备会话失败: ${msg}`);
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
+                      className={`chip ${todoFilter === k ? 'active' : ''}`}
+                      onClick={() => setTodoFilter(k)}
                     >
-                      踢出
+                      {label}
                     </button>
-                  )}
+                  ))}
                 </div>
-              ))}
+                <button
+                  type="button"
+                  className="primary sm"
+                  onClick={() => setEditor({ kind: 'todo', item: null, defaultDate: today })}
+                >
+                  ＋ 新建待办
+                </button>
+              </div>
+              {visibleTodos.length === 0 ? (
+                <p className="muted">当前筛选下暂无待办。</p>
+              ) : (
+                <div className="task-list">{visibleTodos.map(renderTodoRow)}</div>
+              )}
             </section>
+          )}
 
+          {tab === 'special' && (
             <section className="card">
-              <h2>5. 实时诊断日志</h2>
-              <pre className="log-box">
-                {logs.length > 0 ? logs.join('\n') : '等待操作...'}
-              </pre>
+              <div className="card-header">
+                <h3>纪念日与生日 ({specialItems.length})</h3>
+                <button
+                  type="button"
+                  className="primary sm"
+                  onClick={() => setEditor({ kind: 'special', item: null, defaultDate: today })}
+                >
+                  ＋ 新建纪念日
+                </button>
+              </div>
+              {specialItems.length === 0 ? (
+                <p className="muted">还没有记录生日或纪念日。</p>
+              ) : (
+                <div className="task-list">{specialItems.map(renderSpecialRow)}</div>
+              )}
             </section>
-          </>
-        )}
+          )}
+
+          {tab === 'calendar' && <CalendarView today={today} refreshTick={refreshTick} />}
+
+          {tab === 'settings' && (
+            <SettingsView
+              session={session}
+              skin={skin}
+              mode={mode}
+              onChangeSkin={setSkin}
+              onChangeMode={setMode}
+              onLogout={handleLogout}
+            />
+          )}
+        </main>
       </div>
+
+      {/* Mobile / iPad Bottom Tab Bar */}
+      <nav className="tabbar" aria-label="主导航">
+        <button
+          type="button"
+          className={tab === 'today' ? 'active' : ''}
+          onClick={() => setTab('today')}
+        >
+          <span className="tab-icon">☀</span>
+          <span>今日</span>
+        </button>
+        <button
+          type="button"
+          className={tab === 'daily' ? 'active' : ''}
+          onClick={() => setTab('daily')}
+        >
+          <span className="tab-icon">↻</span>
+          <span>每日</span>
+        </button>
+        <button
+          type="button"
+          className={tab === 'todos' ? 'active' : ''}
+          onClick={() => setTab('todos')}
+        >
+          <span className="tab-icon">☑</span>
+          <span>待办</span>
+        </button>
+        <button
+          type="button"
+          className={tab === 'special' ? 'active' : ''}
+          onClick={() => setTab('special')}
+        >
+          <span className="tab-icon">★</span>
+          <span>纪念日</span>
+        </button>
+        <button
+          type="button"
+          className={tab === 'calendar' ? 'active' : ''}
+          onClick={() => setTab('calendar')}
+        >
+          <span className="tab-icon">▦</span>
+          <span>月历</span>
+        </button>
+      </nav>
+
+      {editor && (
+        <EditorSheet
+          target={editor}
+          onClose={() => setEditor(null)}
+          onSaved={() => void loadAllData()}
+        />
+      )}
     </div>
   );
 }

@@ -6,7 +6,10 @@ import type { Hono } from 'hono';
 import { createKedaDoApp, isInvalidApiKey } from './app.js';
 import { createNodeSqliteDb } from './db/node-sqlite.js';
 import { KedaDoRepository } from './db/repository.js';
+import { IcsFeedService } from './ics/feed.js';
+import { NotificationChannelService } from './push/channels.js';
 import { NodeWebPushService } from './push/node-web-push.js';
+import { ReminderScheduler } from './push/scheduler.js';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -158,10 +161,17 @@ async function main(): Promise<void> {
     vapidPrivateKey: process.env.KEDADO_VAPID_PRIVATE_KEY,
     vapidSubject: process.env.KEDADO_VAPID_SUBJECT,
   });
+  const channelService = new NotificationChannelService(db);
+  const icsService = new IcsFeedService(db, repo, defaultTzOffsetMinutes);
+  const scheduler = new ReminderScheduler(db, repo, pushService, channelService);
+  scheduler.start();
+
   const app = createKedaDoApp({
     repo,
     db,
     pushService,
+    channelService,
+    icsService,
     apiKey,
     allowedOrigins,
     allowInsecureKey,
@@ -190,11 +200,16 @@ async function main(): Promise<void> {
     },
   );
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('[KedaDo] Shutting down...');
     server.close();
-    db.close();
-    process.exit(0);
+    void scheduler.stopAndWait(3000).finally(() => {
+      db.close();
+      process.exit(0);
+    });
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

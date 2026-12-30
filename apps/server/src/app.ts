@@ -25,6 +25,8 @@ import {
 } from './auth/web-sessions.js';
 import { handleMcpWebRequest } from './mcp/server.js';
 import { buildOpenApiSpec } from './openapi.js';
+import type { IcsFeedService } from './ics/feed.js';
+import type { NotificationChannelServiceLike } from './push/channels.js';
 import type { WebPushServiceLike } from './push/types.js';
 
 export const PLACEHOLDER_API_KEY = 'change-me-to-a-strong-random-secret';
@@ -41,11 +43,34 @@ export interface AppOptions {
   db?: DbAdapter;
   /** 可选 Web Push 服务（Node/Docker 运行时注入） */
   pushService?: WebPushServiceLike;
+  /** 可选 Bark / Webhook 推送通道服务 */
+  channelService?: NotificationChannelServiceLike;
+  /** 可选 ICS 日历订阅服务 */
+  icsService?: IcsFeedService;
   /** 允许的跨站浏览器 Origin 白名单（逗号分隔解析后传入）；默认允许 localhost/127.0.0.1 */
   allowedOrigins?: string[];
   /** 仅开发/测试显式放行占位密钥 */
   allowInsecureKey?: boolean;
 }
+
+const ChannelCreateInputSchema = z.object({
+  type: z.enum(['bark', 'webhook']),
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().optional(),
+  url: z.string().url().max(2048),
+  group: z.string().max(64).optional(),
+  sound: z.string().max(64).optional(),
+  format: z.enum(['generic', 'feishu', 'wecom']).optional(),
+});
+
+const ChannelUpdateInputSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  enabled: z.boolean().optional(),
+  url: z.string().url().max(2048).optional(),
+  group: z.string().max(64).optional(),
+  sound: z.string().max(64).optional(),
+  format: z.enum(['generic', 'feishu', 'wecom']).optional(),
+});
 
 const WebLoginInputSchema = z.object({
   apiKey: z.string().min(1),
@@ -202,7 +227,16 @@ function getClientIp(req: { header: (name: string) => string | undefined }): str
 }
 
 export function createKedaDoApp(options: AppOptions): Hono {
-  const { repo, db, pushService, apiKey, allowedOrigins = [], allowInsecureKey = false } = options;
+  const {
+    repo,
+    db,
+    pushService,
+    channelService,
+    icsService,
+    apiKey,
+    allowedOrigins = [],
+    allowInsecureKey = false,
+  } = options;
   const trimmedApiKey = (apiKey ?? '').trim();
   const app = new Hono();
   const sessionManager = db && trimmedApiKey ? new WebSessionManager(db, trimmedApiKey) : null;
@@ -333,6 +367,10 @@ export function createKedaDoApp(options: AppOptions): Hono {
 
   app.use('/api/v1/*', apiAuthGuard);
   app.use('/api/web/push/*', apiAuthGuard);
+  app.use('/api/web/channels', apiAuthGuard);
+  app.use('/api/web/channels/*', apiAuthGuard);
+  app.use('/api/web/ics/config', apiAuthGuard);
+  app.use('/api/web/ics/rotate', apiAuthGuard);
   app.use('/api/web/auth/sessions', apiAuthGuard);
   app.use('/api/web/auth/sessions/*', apiAuthGuard);
   app.use('/mcp', mcpAuthGuard);
@@ -522,6 +560,121 @@ export function createKedaDoApp(options: AppOptions): Hono {
     }
     const result = await pushService.sendTestNotification(parsed.data);
     return c.json(result);
+  });
+
+  // ==================== Bark / Webhook Notification Channels ====================
+  app.get('/api/web/channels', async (c) => {
+    if (!channelService) {
+      return c.json({ enabled: false, channels: [] });
+    }
+    const channels = await channelService.listChannels();
+    return c.json({ enabled: true, channels });
+  });
+
+  app.post('/api/web/channels', async (c) => {
+    if (!channelService) {
+      return c.json({ error: 'Notification channels are not enabled on this server' }, 503);
+    }
+    const raw = await readJsonBody(c);
+    if (!raw.ok) return c.json({ error: 'Invalid JSON request body' }, 400);
+    const parsed = ChannelCreateInputSchema.safeParse(raw.body);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    try {
+      const created = await channelService.createChannel(parsed.data);
+      return c.json(created, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.patch('/api/web/channels/:id', async (c) => {
+    if (!channelService) {
+      return c.json({ error: 'Notification channels are not enabled on this server' }, 503);
+    }
+    const raw = await readJsonBody(c);
+    if (!raw.ok) return c.json({ error: 'Invalid JSON request body' }, 400);
+    const parsed = ChannelUpdateInputSchema.safeParse(raw.body);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    try {
+      const updated = await channelService.updateChannel(c.req.param('id'), parsed.data);
+      if (!updated) return c.json({ error: 'Channel not found' }, 404);
+      return c.json(updated);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.delete('/api/web/channels/:id', async (c) => {
+    if (!channelService) {
+      return c.json({ error: 'Notification channels are not enabled on this server' }, 503);
+    }
+    const ok = await channelService.deleteChannel(c.req.param('id'));
+    if (!ok) return c.json({ error: 'Channel not found' }, 404);
+    return c.json({ deleted: true });
+  });
+
+  app.post('/api/web/channels/:id/test', async (c) => {
+    if (!channelService) {
+      return c.json({ error: 'Notification channels are not enabled on this server' }, 503);
+    }
+    const result = await channelService.sendTest(c.req.param('id'));
+    if (!result) {
+      return c.json({ error: 'Channel not found' }, 404);
+    }
+    return c.json(result, result.ok ? 200 : 502);
+  });
+
+  // ==================== ICS Calendar Feed ====================
+  app.get('/api/web/ics/config', async (c) => {
+    if (!icsService) {
+      return c.json({ enabled: false, feedPath: null });
+    }
+    const token = await icsService.getOrCreateToken();
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      enabled: true,
+      feedPath: `/api/web/ics/feed.ics?token=${encodeURIComponent(token)}`,
+    });
+  });
+
+  app.post('/api/web/ics/rotate', async (c) => {
+    if (!icsService) {
+      return c.json({ error: 'ICS feed is not enabled on this server' }, 503);
+    }
+    const token = await icsService.rotateToken();
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+      enabled: true,
+      feedPath: `/api/web/ics/feed.ics?token=${encodeURIComponent(token)}`,
+    });
+  });
+
+  app.get('/api/web/ics/feed.ics', async (c) => {
+    const cfgErr = checkServerKeyConfig(c);
+    if (cfgErr) return cfgErr;
+    if (!icsService) {
+      return c.text('ICS feed not enabled', 404);
+    }
+    const token = c.req.query('token');
+    const valid = await icsService.verifyToken(token);
+    if (!valid) {
+      return c.text('Unauthorized', 401);
+    }
+    const ics = await icsService.generateIcs();
+    return new Response(ics, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/calendar; charset=utf-8',
+        'Content-Disposition': 'inline; filename="kedado.ics"',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      },
+    });
   });
 
   // ==================== MCP Streamable HTTP（含 Origin DNS Rebinding 防护） ====================
