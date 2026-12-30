@@ -163,8 +163,21 @@ function isSameOriginRequest(
   try {
     const parsedOrigin = new URL(origin);
     // 优先使用标准 Host（Nginx 反代通常显式设置 proxy_set_header Host $host），避免被外部伪造的 X-Forwarded-Host 覆盖
-    const hostHeader = req.header('Host')?.trim() || new URL(req.url).host;
+    let hostHeader = req.header('Host')?.trim() || new URL(req.url).host;
     const expectedProto = isRequestSecure(req) ? 'https:' : 'http:';
+    // 1Panel / Nginx 默认 `proxy_set_header Host $host` 会丢弃非标准端口，但会通过 `X-Forwarded-Port $server_port` 传入真实端口
+    const hasExplicitPort = hostHeader.startsWith('[')
+      ? /\]:\d+$/.test(hostHeader)
+      : /:\d+$/.test(hostHeader);
+    if (!hasExplicitPort) {
+      const forwardedPort = req.header('X-Forwarded-Port')?.split(',')[0]?.trim();
+      if (forwardedPort && /^\d{1,5}$/.test(forwardedPort)) {
+        const portNum = Number(forwardedPort);
+        if (portNum >= 1 && portNum <= 65535) {
+          hostHeader = `${hostHeader}:${portNum}`;
+        }
+      }
+    }
     const expectedOrigin = new URL(`${expectedProto}//${hostHeader}`);
     return parsedOrigin.origin === expectedOrigin.origin;
   } catch {

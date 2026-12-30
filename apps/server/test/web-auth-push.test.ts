@@ -77,6 +77,21 @@ describe('KedaDo Web Session Auth & Web Push (Phase 0)', () => {
     });
     expect(badLogin.status).toBe(401);
 
+    // 1Panel/Nginx 非标准端口反代（Host 不带端口 + X-Forwarded-Port 带真实端口）应正常放行
+    const customPortLogin = await app.request('http://127.0.0.1:8787/api/web/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-KedaDo-Client': 'web',
+        Host: 'todo.example.com',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Port': '8443',
+        Origin: 'https://todo.example.com:8443',
+      },
+      body: JSON.stringify({ apiKey: API_KEY, deviceName: 'Custom Port iPad' }),
+    });
+    expect(customPortLogin.status).toBe(200);
+
     // 反代带默认 :443 端口时，同源校验仍能正常归一化放行
     const loginRes = await app.request('http://127.0.0.1:8787/api/web/auth/login', {
       method: 'POST',
