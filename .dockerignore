@@ -1,5 +1,6 @@
 .git
 node_modules
+**/node_modules
 data
 .env
 .env.local
@@ -8,4 +9,6 @@ data
 *.db-wal
 apps/mobile
 dist
+**/dist
 .wrangler
+media_workspace

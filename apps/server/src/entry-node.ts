@@ -1,9 +1,106 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
+import type { Hono } from 'hono';
 import { createKedaDoApp, isInvalidApiKey } from './app.js';
 import { createNodeSqliteDb } from './db/node-sqlite.js';
 import { KedaDoRepository } from './db/repository.js';
+import { NodeWebPushService } from './push/node-web-push.js';
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function mountWebStaticAssets(app: Hono, webDir: string): boolean {
+  const resolvedRoot = path.resolve(webDir);
+  const indexHtmlPath = path.join(resolvedRoot, 'index.html');
+  if (!fs.existsSync(indexHtmlPath)) {
+    return false;
+  }
+
+  const serveFile = (absPath: string, reqPath: string): Response => {
+    const ext = path.extname(absPath).toLowerCase();
+    const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+    const lowerPath = reqPath.toLowerCase();
+    const isNoCache =
+      lowerPath === '/' ||
+      lowerPath === '/index.html' ||
+      lowerPath === '/sw.js' ||
+      lowerPath === '/manifest.webmanifest';
+    const isImmutable = lowerPath.startsWith('/assets/');
+    const cacheControl = isNoCache
+      ? 'no-cache'
+      : isImmutable
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=3600';
+
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+    };
+    if (lowerPath === '/sw.js') {
+      headers['Service-Worker-Allowed'] = '/';
+    }
+    const body = fs.readFileSync(absPath);
+    return new Response(body, { status: 200, headers });
+  };
+
+  app.get('*', (c) => {
+    const reqPath = c.req.path;
+    if (
+      reqPath === '/health' ||
+      reqPath === '/mcp' ||
+      reqPath.startsWith('/mcp/') ||
+      reqPath === '/api' ||
+      reqPath.startsWith('/api/')
+    ) {
+      return c.json({ error: 'Not found' }, 404);
+    }
+
+    let decodedPath = reqPath;
+    try {
+      decodedPath = decodeURIComponent(reqPath);
+    } catch {
+      return c.text('Bad request', 400);
+    }
+
+    const rel = decodedPath.replace(/^\/+/, '');
+    const candidate = path.resolve(resolvedRoot, rel || 'index.html');
+    if (candidate !== resolvedRoot && !candidate.startsWith(resolvedRoot + path.sep)) {
+      return c.text('Forbidden', 403);
+    }
+
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return serveFile(candidate, reqPath);
+    }
+
+    // 明确请求静态文件（含扩展名）但不存在时返回 404，避免误返回 index.html
+    if (path.extname(decodedPath)) {
+      return c.text('Not found', 404);
+    }
+
+    return serveFile(indexHtmlPath, '/index.html');
+  });
+
+  return true;
+}
 
 /** 轻量加载根目录下 .env（无额外第三方 dotenv 依赖） */
 function loadDotEnvIfPresent(): void {
@@ -56,7 +153,24 @@ async function main(): Promise<void> {
     defaultTzOffsetMinutes,
     dayRolloverHour,
   });
-  const app = createKedaDoApp({ repo, apiKey, allowedOrigins, allowInsecureKey });
+  const pushService = new NodeWebPushService(db, {
+    vapidPublicKey: process.env.KEDADO_VAPID_PUBLIC_KEY,
+    vapidPrivateKey: process.env.KEDADO_VAPID_PRIVATE_KEY,
+    vapidSubject: process.env.KEDADO_VAPID_SUBJECT,
+  });
+  const app = createKedaDoApp({
+    repo,
+    db,
+    pushService,
+    apiKey,
+    allowedOrigins,
+    allowInsecureKey,
+  });
+
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const defaultWebDir = path.resolve(currentDir, '../../web/dist');
+  const webDir = (process.env.KEDADO_WEB_DIR ?? '').trim() || defaultWebDir;
+  const webMounted = mountWebStaticAssets(app, webDir);
 
   const server = serve(
     {
@@ -68,6 +182,9 @@ async function main(): Promise<void> {
       console.log(
         `[KedaDo] Server listening on http://${info.address}:${info.port} (SQLite: ${dbPath})`,
       );
+      if (webMounted) {
+        console.log(`[KedaDo] Web / PWA mounted from ${webDir}`);
+      }
       console.log(`[KedaDo] MCP Endpoint: http://${info.address}:${info.port}/mcp`);
       console.log(`[KedaDo] OpenAPI Spec: http://${info.address}:${info.port}/api/v1/openapi.json`);
     },

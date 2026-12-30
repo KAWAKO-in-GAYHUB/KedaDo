@@ -7,11 +7,13 @@ COPY packages/holiday-data/package.json packages/holiday-data/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp-stdio-bridge/package.json packages/mcp-stdio-bridge/
 COPY apps/desktop/package.json apps/desktop/
+COPY apps/web/package.json apps/web/
 COPY apps/server/package.json apps/server/
 
 RUN npm ci
 
 COPY packages/ packages/
+COPY apps/web/ apps/web/
 COPY apps/server/ apps/server/
 
 RUN npm run build
@@ -29,6 +31,7 @@ COPY packages/holiday-data/package.json packages/holiday-data/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp-stdio-bridge/package.json packages/mcp-stdio-bridge/
 COPY apps/desktop/package.json apps/desktop/
+COPY apps/web/package.json apps/web/
 COPY apps/server/package.json apps/server/
 
 RUN npm ci --omit=dev
@@ -36,6 +39,7 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/packages/holiday-data/dist ./packages/holiday-data/dist
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
+COPY --from=builder /app/apps/web/dist ./apps/web/dist
 
 RUN mkdir -p /app/data && chown -R node:node /app
 

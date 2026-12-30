@@ -11,9 +11,21 @@ import {
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
+import type { DbAdapter } from './db/adapter.js';
 import type { KedaDoRepository } from './db/repository.js';
+import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  isRequestSecure,
+  LoginRateLimiter,
+  parseCookieHeader,
+  WEB_SESSION_COOKIE_NAME,
+  WebSessionManager,
+  type WebSessionRecord,
+} from './auth/web-sessions.js';
 import { handleMcpWebRequest } from './mcp/server.js';
 import { buildOpenApiSpec } from './openapi.js';
+import type { WebPushServiceLike } from './push/types.js';
 
 export const PLACEHOLDER_API_KEY = 'change-me-to-a-strong-random-secret';
 
@@ -25,11 +37,36 @@ export function isInvalidApiKey(key: string | undefined): boolean {
 export interface AppOptions {
   repo: KedaDoRepository;
   apiKey: string;
+  /** 可选数据库适配器（启用浏览器 Cookie 会话与设备管理） */
+  db?: DbAdapter;
+  /** 可选 Web Push 服务（Node/Docker 运行时注入） */
+  pushService?: WebPushServiceLike;
   /** 允许的跨站浏览器 Origin 白名单（逗号分隔解析后传入）；默认允许 localhost/127.0.0.1 */
   allowedOrigins?: string[];
   /** 仅开发/测试显式放行占位密钥 */
   allowInsecureKey?: boolean;
 }
+
+const WebLoginInputSchema = z.object({
+  apiKey: z.string().min(1),
+  deviceName: z.string().max(80).optional(),
+});
+
+const PushSubscriptionInputSchema = z.object({
+  endpoint: z.string().url().max(2048),
+  keys: z.object({
+    p256dh: z.string().min(16).max(512),
+    auth: z.string().min(8).max(256),
+  }),
+  deviceName: z.string().max(80).optional(),
+});
+
+const PushTestInputSchema = z.object({
+  subscriptionId: z.string().min(1).max(128).optional(),
+  title: z.string().max(120).optional(),
+  body: z.string().max(400).optional(),
+  delaySeconds: z.number().int().min(0).max(30).optional(),
+});
 
 const HolidayScheduleInputSchema = z.object({
   year: z.number().int().min(1900).max(2100),
@@ -117,10 +154,48 @@ async function readJsonBody(c: { req: { json: () => Promise<unknown> } }): Promi
   }
 }
 
+function isSameOriginRequest(
+  req: { url: string; header: (name: string) => string | undefined },
+  origin: string,
+  allowedOrigins: string[],
+): boolean {
+  if (allowedOrigins.includes(origin)) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    // 优先使用标准 Host（Nginx 反代通常显式设置 proxy_set_header Host $host），避免被外部伪造的 X-Forwarded-Host 覆盖
+    const hostHeader = req.header('Host')?.trim() || new URL(req.url).host;
+    const expectedProto = isRequestSecure(req) ? 'https:' : 'http:';
+    const expectedOrigin = new URL(`${expectedProto}//${hostHeader}`);
+    return parsedOrigin.origin === expectedOrigin.origin;
+  } catch {
+    return false;
+  }
+}
+
+function getClientIp(req: { header: (name: string) => string | undefined }): string {
+  // Nginx 标准配置下 X-Real-IP 为反代写入的真实客户端地址；X-Forwarded-For 末尾为最近一跳追加的真实 IP
+  const realIp = req.header('X-Real-IP')?.trim();
+  if (realIp) return realIp;
+  const xff = req.header('X-Forwarded-For');
+  if (xff) {
+    const parts = xff
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rightmost = parts[parts.length - 1];
+    if (rightmost) return rightmost;
+  }
+  return 'local';
+}
+
 export function createKedaDoApp(options: AppOptions): Hono {
-  const { repo, apiKey, allowedOrigins = [], allowInsecureKey = false } = options;
+  const { repo, db, pushService, apiKey, allowedOrigins = [], allowInsecureKey = false } = options;
   const trimmedApiKey = (apiKey ?? '').trim();
   const app = new Hono();
+  const sessionManager = db && trimmedApiKey ? new WebSessionManager(db, trimmedApiKey) : null;
+  const loginRateLimiter = new LoginRateLimiter(10, 15 * 60 * 1000);
+  const requestSessionMap = new WeakMap<Request, WebSessionRecord>();
+  const revokedCurrentSessionRequests = new WeakSet<Request>();
 
   app.use(
     '*',
@@ -129,7 +204,15 @@ export function createKedaDoApp(options: AppOptions): Hono {
         if (!origin) return '*';
         return isAllowedOrigin(origin, allowedOrigins) ? origin : '';
       },
-      allowHeaders: ['Authorization', 'Content-Type', 'X-API-Key', 'MCP-Protocol-Version', 'Mcp-Session-Id', 'Accept'],
+      allowHeaders: [
+        'Authorization',
+        'Content-Type',
+        'X-API-Key',
+        'X-KedaDo-Client',
+        'MCP-Protocol-Version',
+        'Mcp-Session-Id',
+        'Accept',
+      ],
       allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     }),
   );
@@ -156,11 +239,7 @@ export function createKedaDoApp(options: AppOptions): Hono {
 
   app.get('/api/v1/openapi.json', (c) => c.json(buildOpenApiSpec()));
 
-  // Bearer API Key 恒定时间鉴权保护全部 /api/v1/* 与 /mcp
-  const authGuard = async (
-    c: Parameters<Parameters<typeof app.use>[1]>[0],
-    next: () => Promise<void>,
-  ) => {
+  const checkServerKeyConfig = (c: Parameters<Parameters<typeof app.use>[1]>[0]) => {
     if (!allowInsecureKey && isInvalidApiKey(trimmedApiKey)) {
       return c.json(
         {
@@ -170,6 +249,16 @@ export function createKedaDoApp(options: AppOptions): Hono {
         500,
       );
     }
+    return null;
+  };
+
+  // /mcp 仅接受 Bearer API Key / X-API-Key，严禁浏览器 Cookie 访问
+  const mcpAuthGuard = async (
+    c: Parameters<Parameters<typeof app.use>[1]>[0],
+    next: () => Promise<void>,
+  ) => {
+    const cfgErr = checkServerKeyConfig(c);
+    if (cfgErr) return cfgErr;
     const token =
       extractBearerToken(c.req.header('Authorization')) ?? c.req.header('X-API-Key') ?? null;
     if (!trimmedApiKey || !token || !(await timingSafeEquals(token, trimmedApiKey))) {
@@ -178,8 +267,249 @@ export function createKedaDoApp(options: AppOptions): Hono {
     await next();
   };
 
-  app.use('/api/v1/*', authGuard);
-  app.use('/mcp', authGuard);
+  // /api/v1/* 与 /api/web/* 优先放行 Bearer/X-API-Key，其次校验同源 HttpOnly Session Cookie
+  const apiAuthGuard = async (
+    c: Parameters<Parameters<typeof app.use>[1]>[0],
+    next: () => Promise<void>,
+  ) => {
+    const cfgErr = checkServerKeyConfig(c);
+    if (cfgErr) return cfgErr;
+
+    const bearerOrKey =
+      extractBearerToken(c.req.header('Authorization')) ?? c.req.header('X-API-Key') ?? null;
+    if (bearerOrKey) {
+      if (trimmedApiKey && (await timingSafeEquals(bearerOrKey, trimmedApiKey))) {
+        await next();
+        return;
+      }
+      return c.json({ error: 'Unauthorized: invalid or missing Bearer API key' }, 401);
+    }
+
+    if (sessionManager) {
+      const cookieToken = parseCookieHeader(c.req.header('Cookie'), WEB_SESSION_COOKIE_NAME);
+      if (cookieToken) {
+        const verified = await sessionManager.verifyToken(cookieToken);
+        if (verified) {
+          const method = c.req.method.toUpperCase();
+          if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+            if (c.req.header('X-KedaDo-Client') !== 'web') {
+              return c.json({ error: 'Forbidden: missing X-KedaDo-Client header' }, 403);
+            }
+            const origin = c.req.header('Origin');
+            if (origin && !isSameOriginRequest(c.req, origin, allowedOrigins)) {
+              return c.json({ error: 'Forbidden: cross-origin write rejected' }, 403);
+            }
+          }
+          requestSessionMap.set(c.req.raw, verified.session);
+          await next();
+          if (verified.shouldRenewCookie && !revokedCurrentSessionRequests.has(c.req.raw)) {
+            const touched = await sessionManager.touchSession(verified.session.id);
+            if (touched) {
+              c.header('Set-Cookie', buildSessionCookie(cookieToken, isRequestSecure(c.req)), {
+                append: true,
+              });
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    return c.json({ error: 'Unauthorized: invalid or missing Bearer API key' }, 401);
+  };
+
+  app.use('/api/v1/*', apiAuthGuard);
+  app.use('/api/web/push/*', apiAuthGuard);
+  app.use('/api/web/auth/sessions', apiAuthGuard);
+  app.use('/api/web/auth/sessions/*', apiAuthGuard);
+  app.use('/mcp', mcpAuthGuard);
+
+  // ==================== Web Auth (长期 HttpOnly Cookie 会话) ====================
+  app.post('/api/web/auth/login', async (c) => {
+    const cfgErr = checkServerKeyConfig(c);
+    if (cfgErr) return cfgErr;
+    if (!sessionManager) {
+      return c.json({ error: 'Web session auth is not enabled on this server' }, 503);
+    }
+
+    const origin = c.req.header('Origin');
+    if (origin && !isSameOriginRequest(c.req, origin, allowedOrigins)) {
+      return c.json({ error: 'Forbidden: untrusted Origin header' }, 403);
+    }
+    if (c.req.header('X-KedaDo-Client') !== 'web') {
+      return c.json({ error: 'Forbidden: missing X-KedaDo-Client header' }, 403);
+    }
+
+    const clientIp = getClientIp(c.req);
+    if (loginRateLimiter.isLimited(clientIp)) {
+      return c.json({ error: 'Too many failed login attempts, please try again later' }, 429);
+    }
+
+    const raw = await readJsonBody(c);
+    if (!raw.ok) return c.json({ error: 'Invalid JSON request body' }, 400);
+    const parsed = WebLoginInputSchema.safeParse(raw.body);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    const matched = await timingSafeEquals(parsed.data.apiKey.trim(), trimmedApiKey);
+    if (!matched) {
+      loginRateLimiter.recordFailure(clientIp);
+      return c.json({ error: 'Invalid API key' }, 401);
+    }
+
+    loginRateLimiter.clear(clientIp);
+    const created = await sessionManager.createSession({
+      deviceName: parsed.data.deviceName ?? '',
+      userAgent: c.req.header('User-Agent') ?? '',
+    });
+
+    c.header('Set-Cookie', buildSessionCookie(created.token, isRequestSecure(c.req)));
+    return c.json({ authenticated: true, session: created.session });
+  });
+
+  app.get('/api/web/auth/session', async (c) => {
+    if (!sessionManager) {
+      return c.json({ authenticated: false, pushEnabled: Boolean(pushService) });
+    }
+    const cookieToken = parseCookieHeader(c.req.header('Cookie'), WEB_SESSION_COOKIE_NAME);
+    if (!cookieToken) {
+      return c.json({ authenticated: false, pushEnabled: Boolean(pushService) });
+    }
+    const verified = await sessionManager.verifyToken(cookieToken);
+    if (!verified) {
+      c.header('Set-Cookie', buildClearSessionCookie(isRequestSecure(c.req)));
+      return c.json({ authenticated: false, pushEnabled: Boolean(pushService) });
+    }
+    if (verified.shouldRenewCookie) {
+      const touched = await sessionManager.touchSession(verified.session.id);
+      if (touched) {
+        c.header('Set-Cookie', buildSessionCookie(cookieToken, isRequestSecure(c.req)));
+      }
+    }
+    return c.json({
+      authenticated: true,
+      session: verified.session,
+      pushEnabled: Boolean(pushService),
+    });
+  });
+
+  app.post('/api/web/auth/logout', async (c) => {
+    const origin = c.req.header('Origin');
+    if (origin && !isSameOriginRequest(c.req, origin, allowedOrigins)) {
+      return c.json({ error: 'Forbidden: untrusted Origin header' }, 403);
+    }
+    if (c.req.header('X-KedaDo-Client') !== 'web') {
+      return c.json({ error: 'Forbidden: missing X-KedaDo-Client header' }, 403);
+    }
+    if (sessionManager) {
+      const cookieToken = parseCookieHeader(c.req.header('Cookie'), WEB_SESSION_COOKIE_NAME);
+      if (cookieToken) {
+        const verified = await sessionManager.verifyToken(cookieToken);
+        if (verified) {
+          await sessionManager.revokeSession(verified.session.id);
+        }
+      }
+    }
+    c.header('Set-Cookie', buildClearSessionCookie(isRequestSecure(c.req)));
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/web/auth/sessions', async (c) => {
+    if (!sessionManager) {
+      return c.json({ sessions: [] });
+    }
+    const current = requestSessionMap.get(c.req.raw);
+    const sessions = await sessionManager.listActiveSessions();
+    return c.json({
+      sessions: sessions.map((s) => ({
+        ...s,
+        isCurrent: current ? s.id === current.id : false,
+      })),
+    });
+  });
+
+  app.delete('/api/web/auth/sessions/:id', async (c) => {
+    if (!sessionManager) {
+      return c.json({ error: 'Web session auth is not enabled' }, 503);
+    }
+    const id = c.req.param('id');
+    const ok = await sessionManager.revokeSession(id);
+    if (!ok) return c.json({ error: 'Session not found' }, 404);
+    const current = requestSessionMap.get(c.req.raw);
+    if (current && current.id === id) {
+      revokedCurrentSessionRequests.add(c.req.raw);
+      c.header('Set-Cookie', buildClearSessionCookie(isRequestSecure(c.req)));
+    }
+    return c.json({ revoked: true });
+  });
+
+  // ==================== Web Push ====================
+  app.get('/api/web/push/public-key', async (c) => {
+    if (!pushService) {
+      return c.json({ enabled: false, publicKey: null });
+    }
+    const publicKey = await pushService.getPublicKey();
+    return c.json({ enabled: true, publicKey });
+  });
+
+  app.post('/api/web/push/subscriptions', async (c) => {
+    if (!pushService) {
+      return c.json({ error: 'Web Push is not enabled on this server' }, 503);
+    }
+    const raw = await readJsonBody(c);
+    if (!raw.ok) return c.json({ error: 'Invalid JSON request body' }, 400);
+    const parsed = PushSubscriptionInputSchema.safeParse(raw.body);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    try {
+      const current = requestSessionMap.get(c.req.raw);
+      const saved = await pushService.upsertSubscription(parsed.data, current?.id ?? null);
+      return c.json(saved, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.get('/api/web/push/subscriptions', async (c) => {
+    if (!pushService) {
+      return c.json({ enabled: false, subscriptions: [] });
+    }
+    const subscriptions = await pushService.listSubscriptions();
+    return c.json({ enabled: true, subscriptions });
+  });
+
+  app.delete('/api/web/push/subscriptions/:id', async (c) => {
+    if (!pushService) {
+      return c.json({ error: 'Web Push is not enabled on this server' }, 503);
+    }
+    const ok = await pushService.deleteSubscription(c.req.param('id'));
+    if (!ok) return c.json({ error: 'Subscription not found' }, 404);
+    return c.json({ deleted: true });
+  });
+
+  app.post('/api/web/push/test', async (c) => {
+    if (!pushService) {
+      return c.json({ error: 'Web Push is not enabled on this server' }, 503);
+    }
+    const rawText = await c.req.text();
+    let body: unknown = {};
+    if (rawText.trim().length > 0) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return c.json({ error: 'Invalid JSON request body' }, 400);
+      }
+    }
+    const parsed = PushTestInputSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    const result = await pushService.sendTestNotification(parsed.data);
+    return c.json(result);
+  });
 
   // ==================== MCP Streamable HTTP（含 Origin DNS Rebinding 防护） ====================
   app.all('/mcp', async (c) => {
